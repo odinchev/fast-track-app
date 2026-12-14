@@ -13,6 +13,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
+import anyio
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse, Response
@@ -32,6 +33,7 @@ from src.api.ratelimit import RateLimiter
 from src.api.roles import PROJECT_ROOT, load_role_map, resolve_path
 from src.contracts import ASK_RATE_LIMIT_PER_MINUTE, AskEngine, Settings
 
+ENGINE_THREADS = 4
 ENGINE_TIMEOUT_SECONDS = 60.0  # outer bound on one Ask answer (LLM06)
 FRONTEND_DIST = PROJECT_ROOT / "frontend" / "dist"
 _ERROR_CODE = re.compile(r"^[a-z_]{1,40}$")
@@ -121,6 +123,9 @@ def create_app(
     app.state.ask_limiter = RateLimiter(ASK_RATE_LIMIT_PER_MINUTE)
     app.state.engine_provider = engine_provider
     app.state.engine_timeout = ENGINE_TIMEOUT_SECONDS
+    # Ask runs on its own small thread budget so abandoned engine threads cannot starve the
+    # shared pool that serves every other route.
+    app.state.engine_limiter = anyio.CapacityLimiter(ENGINE_THREADS)
     app.state.served_spans = {}  # session key -> (expiry, span ids shown as Ask evidence) (D-67)
 
     app.add_exception_handler(StarletteHTTPException, _http_error)
