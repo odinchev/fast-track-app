@@ -2,8 +2,8 @@
 
 Updated by the orchestrator after every milestone (CLAUDE.md, Compaction Protocol). No client data here.
 
-**Now:** Phase 1 foundation updated (no Docker, local IdP spec, synthetic messy pack, run.sh). Committing to `main`.
-**Next:** spawn the 4 workers on `feat/pipeline`, `feat/ai-evals`, `feat/auth-api`, `feat/ui`.
+**Now:** Phase 1 pushed to `main` (CI green, run 49363090649). 4 workers spawned 2026-12-14 ~18:45Z in background worktrees.
+**Next:** on each worker completion: OWASP reviewer + own audit of its PR; send fixes back (SendMessage to the agent id in `.cache/agents.json`, gitignored); merge pipeline/ai-evals/ui when green; leave auth-api open.
 
 ## Facts a fresh context needs
 - Repo: `odinchev/fast-track-app` (private). `gh` lives at `/c/Program Files/GitHub CLI/gh.exe` (not on PATH).
@@ -17,10 +17,10 @@ Updated by the orchestrator after every milestone (CLAUDE.md, Compaction Protoco
 ## Workers
 | Worker | Branch | Agent id | PR | State |
 |---|---|---|---|---|
-| pipeline-worker | feat/pipeline | | | not started |
-| ai-evals-worker | feat/ai-evals | | | not started |
-| auth-api-worker | feat/auth-api | | | not started |
-| ui-worker | feat/ui | | | not started |
+| pipeline-worker | feat/pipeline | see .cache/agents.json | | building |
+| ai-evals-worker | feat/ai-evals | see .cache/agents.json | | building |
+| auth-api-worker | feat/auth-api | see .cache/agents.json | | building |
+| ui-worker | feat/ui | see .cache/agents.json | | building |
 
 ## Open issues
-- (none yet)
+- git 2.28 on this machine: pre-commit's pre-push stage unusable → native hook `scripts/install_git_hooks.sh` (suggest upgrading git).

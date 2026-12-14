@@ -43,7 +43,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 # --------------------------------------------------------------------------- versions & storage
 
-CONTRACT_VERSION: Final = "0.2.0"
+CONTRACT_VERSION: Final = "0.2.1"
 SCHEMA_VERSION: Final = "1"
 SCHEMA_PATH: Final = Path(__file__).resolve().parent / "db" / "schema.sql"
 MIN_SQLITE_VERSION: Final = (3, 44, 0)
@@ -777,6 +777,9 @@ class SourceLine(_Frozen):
     time: str | None
     text: str  # redacted text
     is_focus: bool
+    # Added in 0.2.1 (CCR from the PR #1 review): D-18 and C4 apply to context lines too.
+    sensitive: bool = False  # collapse like a sensitive quote
+    lang: Literal["en", "non_en"] = "en"
 
 
 class SourceDrawer(_Frozen):
