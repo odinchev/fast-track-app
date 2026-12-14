@@ -32,13 +32,19 @@ answers or numbers from the real pack; counts and durations only.
 | 2026-12-14 | OWASP reviewer, PR #3 | drawer context lines dropped the sensitive flag (sensitive neighbour turns shown) | worker fix |
 | 2026-12-14 | OWASP reviewer, PR #3 | drawer served any survey answer by guessable id (anti-linkage bypass) | worker fix, D-67 |
 | 2026-12-14 | orchestrator guard | `cp` of a scratch .db blocked by guard_bash | used a fresh ingest instead (no bypass) |
+| 2026-12-14 | first LIVE eval gate (messy pack) | judge too strict: 6/7 findings dropped; wrong golden label A6; decoy topic had a real gap (pack bug) | judge rubric + repair; label fix; pack scores fixed |
+| 2026-12-14 | OWASP reviewer, PR #4 | lumen golden set pushed with real record ids + file names | D-69: lumen labels local only; leak scan now matches ids and dated file names |
+| 2026-12-14 | extended leak scan | two real ids used as examples in a Phase 1 test (orchestrator's own) | replaced with synthetic ids |
+| 2026-12-14 | OWASP re-review, PR #3 | Ask timeout abandoned a thread that kept writing on a closed connection (cost under-counted) | worker fix (round 2) |
 
 ## CI runs
 | When | Branch / PR | Result | Notes |
 |---|---|---|---|
 | 2026-12-14 | main (Phase 1) | green | run 49363090649 |
 | 2026-12-14 | PR #1 feat/ui | green ×2 | merged as 4b2c882 |
+| 2026-12-14 | PR #2 feat/pipeline | green ×2 | merged as b85ab22 |
 
 ## Model spend (product runs)
 | When | Pack | Stage | Cost USD | Wall time | Notes |
 |---|---|---|---|---|---|
+| 2026-12-14 | synthetic messy | live eval gate (derive + 7 Ask) | 0.123 | p50 2.3 s / p95 15.5 s per call | 38 calls: extract 6, analyze 6, synthesize 1, judge 7, ask 18 |

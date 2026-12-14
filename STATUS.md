@@ -18,10 +18,11 @@ Updated by the orchestrator after every milestone (CLAUDE.md, Compaction Protoco
 | Worker | Branch | Agent id | PR | State |
 |---|---|---|---|---|
 | pipeline-worker | feat/pipeline | see .cache/agents.json | #2 | merged b85ab22 (2 rounds) |
-| ai-evals-worker | feat/ai-evals | see .cache/agents.json | #4 | OWASP review running; LIVE gate FAILED on messy pack (judge drops 6/7 findings) |
-| auth-api-worker | feat/auth-api | see .cache/agents.json | #3 | round 1 fixed, CI green; round-2 re-review running; stays OPEN |
+| ai-evals-worker | feat/ai-evals | see .cache/agents.json | #4 | round 1 sent: 18 items incl. lumen labels out of git (D-69), judge fix; then orchestrator runs live gate + hands DB for re-recording; SQUASH-merge |
+| auth-api-worker | feat/auth-api | see .cache/agents.json | #3 | round 2 sent (1 medium: Ask timeout thread/conn); stays OPEN |
 | ui-worker | feat/ui | see .cache/agents.json | #1 | merged 4b2c882 (1 review round: 2 medium, 3 low fixed) |
 
 ## Open issues
+- **HUMAN DECISION (morning):** branch `feat/ai-evals` (PR #4) history on GitHub contains `evals/golden/lumen/*` with real response ids, meeting file names and one health marker (no quote text). Also `main` history has two real ids in an old test (replaced in 42f4d5f). Purging needs force-push/branch deletion (denied by policy) and GitHub support for `refs/pull/4/*`. Plan: squash-merge PR #4 so `main` never carries the lumen files; then Oleg decides on deleting the branch / asking GitHub to purge PR refs.
 - Live eval (first real API run, messy pack, $0.12, 38 calls, p95 15 s): judge too strict → 6/7 findings dropped `judge_failed`; golden A6 label wrong (routing-live question HAS evidence → should be `answered`); offline tier is tautological (recorded outputs authored by the worker). Workers can't run live (no .env in worktrees): orchestrator runs live gate by checking out the merge commit in the main tree.
 - git 2.28 on this machine: pre-commit's pre-push stage unusable → native hook `scripts/install_git_hooks.sh` (suggest upgrading git).
