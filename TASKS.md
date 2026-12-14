@@ -67,11 +67,11 @@ AC ids refer to SPEC §14. Branches and owned paths: CLAUDE.md "Ownership" and `
 ## Phase 3: review, merge, integrate (orchestrator)
 - [x] OWASP reviewer + orchestrator audit of each PR; findings sent back; re-review until clean (PR #1, #2, #4 merged; PR #3 two rounds, open)
 - [x] Merge `feat/pipeline`, `feat/ai-evals`, `feat/ui` (all checks green)
-- [ ] `feat/integration` from `main` + merge `feat/auth-api`; wire AskEngine; OpenAPI ↔ TS check
-- [ ] E2E (I1) on `tests/packs/messy` and the real pack: logins ×3, Broken Links ≥3 verified, Ask answer + decline, erasure, costs/time to first finding
-- [ ] Draft PR for `feat/integration`; local + CI green
-- [ ] Observability depth item (SPEC §19, D-49): `X-Trace-Id`, per-answer cost/latency in UI, `ops/alerts.yaml` + `python -m src.ops.alerts check`
-- [ ] README.md, EVALS.md
+- [x] `feat/integration` from `main` + merge `feat/auth-api`; wire AskEngine; OpenAPI ↔ TS check
+- [x] E2E (I1) on `tests/packs/messy` and the real pack: logins ×3, Broken Links ≥3 verified, Ask answer + decline, erasure, costs/time to first finding
+- [x] Draft PR for `feat/integration`; local + CI green (PR #5)
+- [x] Observability depth item (SPEC §19, D-49): `X-Trace-Id`, per-answer cost/latency in UI, `ops/alerts.yaml` + `python -m src.ops.alerts check`
+- [x] README.md, EVALS.md (on `feat/integration`)
 
 ## Human Tasks for Oleg (Morning)
 1. [ ] Review and approve the open `feat/auth-api` PR on GitHub (it was left open on purpose, D-57). Leave your review comments in the PR.
