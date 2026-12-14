@@ -67,13 +67,22 @@ AC ids refer to SPEC §14. Branches and owned paths: CLAUDE.md "Ownership" and `
 ## Phase 3: review, merge, integrate (orchestrator)
 - [x] OWASP reviewer + orchestrator audit of each PR; findings sent back; re-review until clean (PR #1, #2, #4 merged; PR #3 two rounds, open)
 - [x] Merge `feat/pipeline`, `feat/ai-evals`, `feat/ui` (all checks green)
-- [ ] `feat/integration` from `main` + merge `feat/auth-api`; wire AskEngine; OpenAPI ↔ TS check
-- [ ] E2E (I1) on `tests/packs/messy` and the real pack: logins ×3, Broken Links ≥3 verified, Ask answer + decline, erasure, costs/time to first finding
-- [ ] Draft PR for `feat/integration`; local + CI green
-- [ ] Observability depth item (SPEC §19, D-49): `X-Trace-Id`, per-answer cost/latency in UI, `ops/alerts.yaml` + `python -m src.ops.alerts check`
-- [ ] README.md, EVALS.md
+- [x] `feat/integration` from `main` + merge `feat/auth-api`; wire AskEngine; OpenAPI ↔ TS check
+- [x] E2E (I1) on `tests/packs/messy` and the real pack: logins ×3, Broken Links ≥3 verified, Ask answer + decline, erasure, costs/time to first finding
+- [x] Draft PR for `feat/integration`; local + CI green (PR #5)
+- [x] Observability depth item (SPEC §19, D-49): `X-Trace-Id`, per-answer cost/latency in UI, `ops/alerts.yaml` + `python -m src.ops.alerts check`
+- [x] README.md, EVALS.md (on `feat/integration`)
 
 ## Human Tasks for Oleg (Morning)
 1. [ ] Review and approve the open `feat/auth-api` PR on GitHub (it was left open on purpose, D-57). Leave your review comments in the PR.
 2. [ ] Verify the golden eval labels in `evals/` (`evals/golden/messy/` and `evals/golden/lumen/`): flip `status: draft` → `human_verified` where you agree, fix the rest, then re-run the gate.
+   - `evals/golden/lumen/` is local only (gitignored, D-69). It is in the main checkout and in the ai-evals worktree.
+   - `evals/golden/messy/judge.yaml` is empty: judge agreement and κ stay unmeasured until you add verdicts (see EVALS.md "Where the judge disagreed").
+   - Real-pack question A6 ("is every commitment finished?"): the model answered it with citations; the draft label says insufficient evidence. Your call.
 3. [ ] Finalize `PLAN.md` (template in the repo) and `AGENT_LOG.md` (skeleton + data in `BUILD_TELEMETRY.md`), and export the agent sessions for AGENT_LOG.
+4. [ ] Decide on history that still holds client identifiers (no text). Purging needs a force push or a branch deletion, which the agents may not do:
+   - The remote branch `feat/ai-evals` (and the `refs/pull/4/*` refs of PR #4) contains commit ad7296f with real-pack record ids and meeting file names. `main` does not (squash merge).
+   - `main` history contains two real record ids in an early version of `tests/test_contracts.py` (replaced in 42f4d5f).
+5. [ ] Policy question on erasure (C5): third-party free-text mentions stay, so on the real pack an erased person's full name remains in two company-document lines that name them. Confirm that company documents count as "other people's text", or ask for them to be redacted.
+6. [ ] Review draft PR #5 (`feat/integration`): the full app end to end, Observability, README and EVALS. Merge it after PR #3 is approved.
+7. [ ] Machine housekeeping: git 2.28 is too old for pre-commit's pre-push stage (a native hook is used instead); upgrade it. C: has about 4 GB free; the uv and npm caches were moved to F:.

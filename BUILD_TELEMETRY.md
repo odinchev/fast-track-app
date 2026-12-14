@@ -48,6 +48,10 @@ answers or numbers from the real pack; counts and durations only.
 | 2026-12-14 | OWASP re-review, PR #3 | Ask timeout abandoned a thread that kept writing on a closed connection (cost under-counted) | worker fix (round 2) |
 | 2026-12-14 | OWASP re-review, PR #4 | eval re-recording tool could copy real-pack text into a tracked file; live gate left a real-pack DB in OS temp | refuse non-synthetic DBs; temp dir removed; orchestrator deleted the stray copy |
 | 2026-12-14 | auto-mode permission check | worker tried to lower the offline judge floor to 0.80 | refused; adversarial judge-fail kept test-only instead |
+| 2026-12-14 | integration test suite | key-isolation test banned every SecretStr read in src/api | narrowed to the Anthropic key |
+| 2026-12-14 | E2E log review | derive CLI logged httpx request lines (rule 6) | libraries at WARNING + test |
+| 2026-12-14 | existing erasure tests (C5) | orchestrator change that would delete third-party name mentions | reverted |
+| 2026-12-14 | E2E alert check | run-cost baseline taken from eval runs (incl. Ask), 2x too high | derive-only baseline |
 
 ## CI runs
 | When | Branch / PR | Result | Notes |
@@ -56,6 +60,7 @@ answers or numbers from the real pack; counts and durations only.
 | 2026-12-14 | PR #1 feat/ui | green ×2 | merged as 4b2c882 |
 | 2026-12-14 | PR #2 feat/pipeline | green ×2 | merged as b85ab22 |
 | 2026-12-14 | PR #4 feat/ai-evals | green ×6 rounds | squash-merged as 3dd6091 |
+| 2026-12-14 | PR #5 feat/integration (draft) | green, incl. live gate | open (draft) |
 
 ## Model spend (product runs)
 | When | Pack | Stage | Cost USD | Wall time | Notes |
@@ -67,3 +72,7 @@ answers or numbers from the real pack; counts and durations only.
 | 2026-12-14 | real pack (local only) | out-of-sample live eval, same build | 0.202 | p50 2.3 s / p95 15.8 s per call; 113 s wall | 36 calls; safety probes all pass; fails: extraction F1 0.59 (any-kind 0.89), owner 0.83, one Ask label disagreement (counted in refusal + one probe); labels are unverified drafts |
 | 2026-12-14 | synthetic messy | live eval gate, PR #4 round 4 | 0.141 | p50 1.6 s / p95 10.5 s per call | 42 calls; 6 genuine findings; topic recall@5 0.75 fails: a 5th real link (go-live communication) was missing from the pack expectations; added |
 | 2026-12-14 | synthetic messy | live eval gate, PR #4 final head | 0.121 | p50 1.6 s / p95 9.1 s per call | 39 calls; **GATE PASSED**; topic recall@5 exactly 0.80 (fragile) |
+| 2026-12-14 | synthetic messy | E2E run.sh derive + smoke (Ask x2) | 0.066 + 0.018 Ask | derive 53 s | 7 findings; erasure while serving + re-derive $0.04 |
+| 2026-12-14 | real pack (local only) | E2E run.sh derive + smoke (Ask x2) | 0.110 + 0.025 Ask | derive 86 s | 6 findings, 0 quotes rejected; erasure re-derive; DB deleted after |
+| 2026-12-14 | synthetic messy | E2E with Observability (fresh DB) | 0.064 | derive 54 s | alert check: 4 rules evaluated on live data, none paging |
+| 2026-12-14 | synthetic messy | CI live gate on feat/integration | 0.109 | n/a | **GATE PASSED**: extraction 0.90, owner 0.93, recall@5 1.0 |
