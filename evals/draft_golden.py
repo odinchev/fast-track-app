@@ -53,28 +53,31 @@ MESSY_EXTRACTION: list[tuple[str, str, str | None, str | None, list[Ref]]] = [
     ("X08", "commitment", "unowned", "someone_needs_to", _lines(MT, 15)),
     ("X09", "commitment", "named", None, _lines(OPS, 6)),
     ("X10", "policy", "named", None, _lines(OPS, 8)),
-    ("X11", "commitment", "named", None, _lines(OPS, 9)),
     ("X12", "deferral", "named", "parked_item", _lines(OPS, 11)),
-    ("X13", "decision", "reassigned", "owner_changed", _lines(OPS, 12)),
+    ("X13", "commitment", "reassigned", "owner_changed", _lines(OPS, 12)),
     ("X14", "deferral", "named", "contradicts_earlier_date", _lines(MAR, 6)),
     ("X15", "commitment", "named", None, _lines(MAR, 8)),
     ("X16", "deferral", "ambiguous", "revisit_soon_no_date", _lines(MAR, 10)),
-    ("X17", "commitment", "named", None, _lines(PLAN, 5)),
-    ("X18", "commitment", "named", None, _lines(PLAN, 6)),
-    ("X19", "commitment", "named", None, _lines(PLAN, 7)),
-    ("X20", "commitment", "named", None, _lines(PLAN, 8)),
+    ("X17", "target", None, None, _lines(PLAN, 5)),
+    ("X18", "strategy", None, None, _lines(PLAN, 6)),
+    ("X19", "strategy", None, None, _lines(PLAN, 7)),
+    ("X20", "target", None, None, _lines(PLAN, 8)),
     ("X21", "target", None, None, _lines(PLAN, 10)),
     ("X22", "target", None, None, _lines(STRAT, 7)),
     ("X23", "strategy", None, None, _lines(STRAT, 8)),
     ("X24", "strategy", None, None, _lines(STRAT, 9)),
-    ("X25", "strategy", None, None, _lines(STRAT, 10)),
+    ("X25", "target", None, None, _lines(STRAT, 10)),
     ("X26", "strategy", None, None, [(CO, "json:/strategy/0")]),
     ("X27", "strategy", None, None, [(CO, "json:/strategy/1")]),
-    ("X28", "strategy", None, None, [(CO, "json:/strategy/2")]),
-    ("X29", "strategy", None, None, [(CO, "json:/strategy/3")]),
+    ("X28", "target", None, None, [(CO, "json:/strategy/2")]),
+    ("X29", "target", None, None, [(CO, "json:/strategy/3")]),
     ("X30", "strategy", None, None, [(CO, "json:/strategy/4")]),
+    # Added on re-check against the kind rule (D-70): both sentences of the line are items, and
+    # the strategy document has a "where we play" line.
+    ("X31", "decision", "named", None, _lines(OPS, 6)),
+    ("X32", "strategy", None, None, _lines(STRAT, 4)),
 ]
-MESSY_NEGATIVES: list[Ref] = _lines(MT, 16, 17)  # "Agreed." and the hedged bonus idea
+MESSY_NEGATIVES: list[Ref] = _lines(MT, 16, 17) + _lines(OPS, 9)  # "Agreed.", hedge, status
 
 # (id, topic, questions, leadership, team)
 MESSY_LINKS: list[tuple[str, str, list[str], list[Ref], list[Ref]]] = [

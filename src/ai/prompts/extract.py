@@ -24,9 +24,16 @@ commitment. Give 1 to 3 quotes per item.
 - Refer to people only through participant refs (P1, P2 ...). Never write a person's name in your \
 own words (statement, topic, due_text, review_text): say "the owner" or use the participant label.
 
-Kinds: commitment (someone will do something), decision, target (a number to hit), policy (a \
-standing rule), strategy (a strategy statement from a document or company profile), deferral \
-(explicitly parked or postponed, including a date that moves later).
+Kinds. Choose one kind per item; the first rule that matches wins.
+1. deferral: explicitly parked or postponed, including a date that moves later.
+2. A line from a document or the company profile: target if it states a measurable number or \
+threshold, otherwise strategy. Such lines are never commitment, policy or decision.
+3. policy: a standing rule with no end date ("from now on", "no routine X").
+4. commitment: someone (named, or "someone") will do something.
+5. target: a measurable number to hit, with no one assigned to act.
+6. decision: anything else that was settled or approved.
+One source sentence yields at most one item per kind, but a line holding two different sentences \
+(for example an approval and a promised action) yields one item for each.
 
 Owner status (common traps)
 - named: a specific person accepted or was assigned the work. Set owner to that participant ref \

@@ -84,6 +84,18 @@ def _recording(*, with_bad: bool = False) -> dict[str, Any]:
                 "team_evidence": [{"quote": "The two extra hires never arrived"}],
             }
         )
+        loaded["synthesize"]["candidates"].append(
+            {
+                "title": "Invented evidence",
+                "topic": "hiring",
+                "question_refs": [],
+                "commitment_refs": [],
+                "leadership_position": "Leadership funded hiring.",
+                "team_reality": "Staff disagree.",
+                "leadership_evidence": [{"quote": "The budget covers two extra warehouse hires"}],
+                "team_evidence": [{"quote": "this sentence appears in no source anywhere"}],
+            }
+        )
         loaded["judge"]["Hiring is complete"] = {
             "leadership_supported": False,
             "team_supported": True,
@@ -329,7 +341,7 @@ def test_a3_run_totals_and_first_finding(pipe: Pipeline) -> None:
         "SELECT derive_status, first_finding_ms FROM ingest_runs ORDER BY started_at DESC LIMIT 1"
     ).fetchone()
     assert row["derive_status"] in ("succeeded", "partial")
-    assert pipe.report.findings_published == 4
+    assert pipe.report.findings_published == 6
     assert row["first_finding_ms"] is not None
     assert pipe.report.cost_usd > 0
 
@@ -348,9 +360,9 @@ def test_a4_every_finding_quote_is_a_verbatim_slice(pipe: Pipeline) -> None:
 
 
 def test_a4_bad_model_output_is_rejected_not_published(pipe: Pipeline) -> None:
-    assert pipe.report.quotes_rejected >= 1
     conn = load_pack(PACK)
-    derive(conn, _settings(), transport=ReplayTransport(_recording(with_bad=True)))
+    bad = derive(conn, _settings(), transport=ReplayTransport(_recording(with_bad=True)))
+    assert bad.quotes_rejected >= 1
     titles = [r[0] for r in conn.execute("SELECT title FROM findings WHERE status='published'")]
     assert "Hiring is complete" not in titles
     reasons = {
@@ -902,7 +914,7 @@ def test_judge_agreement_matches_on_evidence_overlap_with_known_pairs(pipe: Pipe
 def test_judge_supported_counts_every_judged_candidate(pipe: Pipeline) -> None:
     conn = load_pack(PACK)
     derive(conn, _settings(), transport=ReplayTransport(_recording(with_bad=True)))
-    assert m.judge_supported(conn) == pytest.approx(0.8)  # 4 pass of 5 judged, 1 dropped
+    assert m.judge_supported(conn) == pytest.approx(6 / 7)  # one judged candidate fails
 
 
 def test_report_has_ids_only_for_real_packs(pipe: Pipeline) -> None:
@@ -940,3 +952,28 @@ def test_live_gate_never_touches_the_configured_database(
     rc = gate.live(PACK, EVALS / "golden" / "messy", False)
     assert demo.read_bytes() == b"keep"
     assert rc in (0, 1)
+
+
+def test_any_kind_extraction_metric_is_reported_not_gated(pipe: Pipeline) -> None:
+    import yaml
+
+    values = m.extraction_metrics(pipe.conn, pipe.golden)
+    assert values["extraction_f1_any_kind"] is not None
+    assert values["extraction_f1_any_kind"] >= (values["extraction_f1"] or 0.0)
+    thresholds = yaml.safe_load((EVALS / "thresholds.yaml").read_text(encoding="utf-8"))
+    assert "extraction_f1_any_kind" not in thresholds["metrics"]
+    # A wrong kind on the right span costs the strict score but not the any-kind score.
+    conn = _fresh_copy(pipe)
+    conn.execute("UPDATE commitments SET kind = 'decision' WHERE kind = 'strategy'")
+    skewed = m.extraction_metrics(conn, pipe.golden)
+    assert (skewed["extraction_f1"] or 0.0) < (values["extraction_f1"] or 0.0)
+    assert skewed["extraction_f1_any_kind"] == values["extraction_f1_any_kind"]
+
+
+def test_extract_prompt_states_the_ordered_kind_rule() -> None:
+    from src.ai.prompts import PROMPT_VERSION, extract
+
+    text = extract.SYSTEM
+    assert "first rule that matches wins" in text
+    assert text.index("deferral:") < text.index("target if it states") < text.index("policy:")
+    assert PROMPT_VERSION.endswith(".2")

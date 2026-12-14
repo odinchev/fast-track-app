@@ -49,6 +49,17 @@ def _ratio(num: float, den: float) -> float | None:
 
 
 def extraction_metrics(conn: sqlite3.Connection, golden: Golden) -> dict[str, float | None]:
+    """Strict (span overlap and kind, gated) plus `extraction_f1_any_kind` (span overlap only,
+    reported and not gated), so detection failures and typing failures can be told apart."""
+    strict = _extraction(conn, golden, require_kind=True)
+    loose = _extraction(conn, golden, require_kind=False)
+    strict["extraction_f1_any_kind"] = loose["extraction_f1"]
+    return strict
+
+
+def _extraction(
+    conn: sqlite3.Connection, golden: Golden, *, require_kind: bool
+) -> dict[str, float | None]:
     predicted: dict[str, dict[str, Any]] = {}
     for r in conn.execute(
         "SELECT c.commitment_id AS cid, c.kind AS kind, c.owner_status AS status,"
@@ -68,7 +79,7 @@ def extraction_metrics(conn: sqlite3.Connection, golden: Golden) -> dict[str, fl
         hits = [
             (cid, p)
             for cid, p in predicted.items()
-            if p["kind"] == item.kind and p["spans"] & gold_spans
+            if (p["kind"] == item.kind or not require_kind) and p["spans"] & gold_spans
         ]
         if not hits:
             continue
