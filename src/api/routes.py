@@ -1,0 +1,258 @@
+"""Data routes (SPEC §8). Every route's role is fixed by its dependency, never by the client.
+
+| Route                          | Roles            |
+|--------------------------------|------------------|
+| GET  /healthz                  | none             |
+| GET  /api/me                   | all signed in    |
+| GET  /api/me/responses         | team_member      |
+| GET  /api/findings             | ceo, coach       |
+| GET  /api/spans/{id}/source    | ceo, coach       |
+| POST /api/ask                  | ceo, coach       |
+| GET  /api/runs/latest          | ceo, coach       |
+| GET  /api/quarantine           | ceo, coach       |
+
+No route accepts a person id: a team member's person comes from the session row only.
+"""
+
+from __future__ import annotations
+
+import time
+
+from fastapi import APIRouter, HTTPException, Request
+from fastapi.concurrency import run_in_threadpool
+from fastapi.responses import JSONResponse
+from pydantic import ValidationError
+
+from src.api import ask as ask_wiring
+from src.api import evidence
+from src.api.deps import Authenticated, Conn, EvidencePrincipal, TeamMemberPrincipal
+from src.api.middleware import MAX_BODY_BYTES, emit
+from src.contracts import (
+    EVIDENCE_ROLES,
+    AskAnswer,
+    AskEngine,
+    AskRequest,
+    AskStatus,
+    Disposition,
+    FindingOut,
+    MeOut,
+    MyResponseOut,
+    QuarantineSummaryOut,
+    Role,
+    RunMetricsOut,
+    SourceDrawer,
+    TraceEvent,
+    redact_phones,
+    utc_now_iso,
+)
+
+router = APIRouter()
+
+
+@router.get("/healthz")
+def healthz() -> dict[str, str]:
+    return {"status": "ok"}
+
+
+@router.get("/api/me", response_model=MeOut)
+def me(principal: Authenticated, conn: Conn) -> MeOut:
+    label: str | None = None
+    consent: bool | None = None
+    if principal.role is Role.TEAM_MEMBER:
+        row = conn.execute(
+            "SELECT display_label, consent_named_quotes FROM v_people_safe WHERE person_id = ?",
+            (principal.person_id,),
+        ).fetchone()
+        if row is not None:
+            label, consent = row["display_label"], bool(row["consent_named_quotes"])
+    return MeOut(
+        role=principal.role,
+        can_use_evidence=principal.role in EVIDENCE_ROLES,
+        display_label=label,
+        consent_named_quotes=consent,
+    )
+
+
+@router.get("/api/me/responses", response_model=list[MyResponseOut])
+def my_responses(principal: TeamMemberPrincipal, conn: Conn) -> list[MyResponseOut]:
+    # The person comes from the session row; this is the only place v_my_responses is filtered.
+    rows = conn.execute(
+        "SELECT question_id, question_text, question_topic, score, answer_text, sensitive"
+        " FROM v_my_responses WHERE person_id = ? ORDER BY question_id",
+        (principal.person_id,),
+    ).fetchall()
+    return [
+        MyResponseOut(
+            question_id=r["question_id"],
+            question_text=r["question_text"],
+            topic=r["question_topic"],
+            score=r["score"],
+            answer_text=redact_phones(r["answer_text"]) if r["answer_text"] else None,
+            sensitive=bool(r["sensitive"]),
+        )
+        for r in rows
+    ]
+
+
+def _trace_id(request: Request) -> str:
+    trace = request.scope.get("ft_trace") or {}
+    return str(trace.get("request_id", ""))
+
+
+def _quote_rejected(request: Request, count: int, route: str) -> None:
+    if count:
+        emit(
+            TraceEvent(
+                event="quote_rejected",
+                ts=utc_now_iso(),
+                request_id=_trace_id(request),
+                route=route,
+                count=count,
+            )
+        )
+
+
+@router.get("/api/findings", response_model=list[FindingOut])
+def findings(request: Request, _: EvidencePrincipal, conn: Conn) -> list[FindingOut]:
+    served, stats = evidence.build_findings(conn)
+    _quote_rejected(request, stats.quotes_rejected, "/api/findings")
+    return served
+
+
+@router.get("/api/spans/{span_id}/source", response_model=SourceDrawer)
+def span_source(span_id: str, _: EvidencePrincipal, conn: Conn) -> SourceDrawer:
+    if not evidence.is_span_id(span_id):
+        raise HTTPException(status_code=404, detail="not_found")
+    drawer = evidence.build_drawer(conn, span_id)
+    if drawer is None:
+        raise HTTPException(status_code=404, detail="not_found")
+    return drawer
+
+
+@router.get("/api/runs/latest", response_model=RunMetricsOut)
+def latest_run(_: EvidencePrincipal, conn: Conn) -> RunMetricsOut:
+    row = conn.execute(
+        "SELECT run_id, status, derive_status, started_at, wall_ms, first_finding_ms, cost_usd,"
+        " llm_calls, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens,"
+        " records_loaded, records_quarantined FROM ingest_runs"
+        " ORDER BY started_at DESC, run_id DESC LIMIT 1"
+    ).fetchone()
+    if row is None:
+        raise HTTPException(status_code=404, detail="not_found")
+    return RunMetricsOut(**{k: row[k] for k in row.keys()})  # noqa: SIM118 - sqlite3.Row iterates values
+
+
+@router.get("/api/quarantine", response_model=list[QuarantineSummaryOut])
+def quarantine(_: EvidencePrincipal, conn: Conn) -> list[QuarantineSummaryOut]:
+    groups = conn.execute(
+        "SELECT rule, disposition, COUNT(*) AS n FROM quarantine"
+        " GROUP BY rule, disposition ORDER BY n DESC, rule, disposition"
+    ).fetchall()
+    out: list[QuarantineSummaryOut] = []
+    for g in groups:
+        where = conn.execute(
+            "SELECT rel_path, locator FROM quarantine WHERE rule = ? AND disposition = ?"
+            " ORDER BY issue_id LIMIT 20",
+            (g["rule"], g["disposition"]),
+        ).fetchall()
+        # Locators are file name + position only; redact_phones guards against odd file names.
+        locators = [
+            redact_phones(f"{w['rel_path']} {w['locator']}" if w["locator"] else w["rel_path"])[
+                :160
+            ]
+            for w in where
+        ]
+        out.append(
+            QuarantineSummaryOut(
+                rule=g["rule"],
+                disposition=Disposition(g["disposition"]),
+                count=g["n"],
+                locators=locators,
+            )
+        )
+    return out
+
+
+# --------------------------------------------------------------------------- Ask
+
+
+async def _read_body(request: Request) -> bytes | None:
+    """The request body, or None when it exceeds the cap (also covers chunked uploads)."""
+    chunks: list[bytes] = []
+    size = 0
+    async for chunk in request.stream():
+        size += len(chunk)
+        if size > MAX_BODY_BYTES:
+            return None
+        chunks.append(chunk)
+    return b"".join(chunks)
+
+
+@router.post("/api/ask", response_model=AskAnswer)
+async def ask(
+    request: Request, principal: EvidencePrincipal, conn: Conn
+) -> AskAnswer | JSONResponse:
+    """Order matters: CSRF (middleware) -> session -> role -> rate limit -> body -> engine."""
+    request_id = _trace_id(request)
+    retry_after = request.app.state.ask_limiter.check(str(request.scope.get("ft_session_key")))
+    if retry_after is not None:
+        await run_in_threadpool(
+            ask_wiring.record_ask_request,
+            conn,
+            request_id=request_id,
+            role=principal.role,
+            status=AskStatus.RATE_LIMITED,
+        )
+        return JSONResponse(
+            {"error": "rate_limited"}, status_code=429, headers={"Retry-After": str(retry_after)}
+        )
+
+    raw = await _read_body(request)
+    if raw is None:
+        return JSONResponse({"error": "payload_too_large"}, status_code=413)
+    try:
+        body = AskRequest.model_validate_json(raw)
+    except ValidationError:  # never echo the submitted text, not even in the error body
+        return JSONResponse({"error": "invalid_request"}, status_code=422)
+
+    engine: AskEngine = request.app.state.engine_provider()
+    began = time.perf_counter()
+    try:
+        answer = await run_in_threadpool(
+            engine.answer, conn, body, principal, request_id=request_id
+        )
+    except Exception as exc:  # noqa: BLE001 - the engine must not raise; fail closed if it does
+        emit(
+            TraceEvent(
+                event="error",
+                ts=utc_now_iso(),
+                request_id=request_id,
+                route="/api/ask",
+                stage="ask",
+                error_type=type(exc).__name__,
+            )
+        )
+        await run_in_threadpool(
+            ask_wiring.record_ask_request,
+            conn,
+            request_id=request_id,
+            role=principal.role,
+            status=AskStatus.ERROR,
+            question_chars=len(body.question),
+        )
+        return AskAnswer(
+            request_id=request_id,
+            status=AskStatus.ERROR,
+            sentences=[],
+            message="Something went wrong while answering. Please try again.",
+            steps=0,
+            cost_usd=0.0,
+            latency_ms=int((time.perf_counter() - began) * 1000),
+            cached=False,
+        )
+
+    answer, rejected = await run_in_threadpool(evidence.reverify_answer, conn, answer)
+    _quote_rejected(request, rejected, "/api/ask")
+    if answer.request_id != request_id:
+        answer = answer.model_copy(update={"request_id": request_id})
+    return answer

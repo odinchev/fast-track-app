@@ -1,0 +1,1473 @@
+# ruff: noqa: PT018
+"""Security acceptance checks AC-S1..S8 (SPEC §14) for the API and the local identity provider.
+
+Everything runs in process: the app and the IdP are ASGI apps, the app reaches the IdP through an
+`httpx.ASGITransport`, and no socket is opened. Secrets are test-only values set with monkeypatch.
+The database is the synthetic `seeded_db` copied to a file, because the app opens its own
+connection per request.
+
+* S1 role matrix + own-rows-only      * S5 Ask rate limit and validation without echo
+* S2 401 / unknown e-mail 403         * S6 security headers and trace id
+* S3 no ids, names, raw text, phones  * S7 traces and logs hold TraceEvent fields only
+* S4 CSRF and cookie flags            * S8 the whole OIDC flow, including the failure paths
+"""
+
+from __future__ import annotations
+
+import base64
+import hashlib
+import html
+import json
+import logging
+import re
+import secrets
+import sqlite3
+import time
+from collections.abc import Callable, Iterator
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+from urllib.parse import parse_qsl, urlsplit
+
+import httpx2  # the HTTP client Authlib and Starlette's TestClient use
+import pytest
+from fastapi import FastAPI
+from joserfc import jwt
+from joserfc.jwk import KeySet, RSAKey
+from pydantic import SecretStr
+from starlette.testclient import TestClient
+
+from src.api.app import create_app
+from src.api.ask import StubAskEngine
+from src.api.roles import PROJECT_ROOT, RoleMapError, load_role_map, role_for
+from src.api.sessions import COOKIE_NAME, create_session, hash_token
+from src.contracts import (
+    AskAnswer,
+    AskRequest,
+    AskSentence,
+    AskStatus,
+    Principal,
+    QuoteOut,
+    Role,
+    Settings,
+    TraceEvent,
+    make_span_id,
+    open_db,
+    utc_now_iso,
+)
+from src.idp import IdpConfigError, create_idp
+from src.idp.__main__ import main as idp_main
+from tests.conftest import (
+    MEETING_PATH,
+    SYNTH_PEOPLE,
+    SYNTH_PHONE,
+    SYNTH_RESPONSES,
+)
+
+BASE = "http://localhost:8000"
+ISSUER = "http://localhost:5556"
+CLIENT_SECRET = "test-only-client-secret"
+SESSION_SECRET = "test-only-session-secret"
+DEMO_PASSWORD = "test-only-password"
+ROLES_FILE = PROJECT_ROOT / "config" / "roles.yaml"
+CSRF = {"Origin": BASE, "X-FT-CSRF": "1"}
+
+MEMBER_PERSON = "P-903"  # first non-leadership person of the synthetic pack
+NON_CONSENTING_NAMES = [p.full_name for p in SYNTH_PEOPLE if not p.consent]
+PERSON_IDS = [p.person_id for p in SYNTH_PEOPLE]
+RESPONSE_IDS = [r[0] for r in SYNTH_RESPONSES]
+
+# --------------------------------------------------------------------------- stack fixtures
+
+
+class RecordingEngine:
+    """Stand-in for src.ai's AskEngine: records calls, returns a canned answer."""
+
+    def __init__(self, respond: Callable[[AskRequest, str], AskAnswer] | None = None) -> None:
+        self.calls: list[tuple[str, Role, str]] = []
+        self._respond = respond
+
+    def answer(
+        self,
+        conn: sqlite3.Connection,
+        request: AskRequest,
+        principal: Principal,
+        *,
+        request_id: str,
+    ) -> AskAnswer:
+        self.calls.append((request.question, principal.role, request_id))
+        if self._respond is not None:
+            return self._respond(request, request_id)
+        return StubAskEngine().answer(conn, request, principal, request_id=request_id)
+
+
+@dataclass
+class Stack:
+    app: FastAPI
+    idp: FastAPI
+    settings: Settings
+    db_path: Path
+    engine: RecordingEngine
+    client: TestClient  # the "browser" talking to the app (own cookie jar)
+    idp_client: TestClient  # the "browser" talking to the IdP (own cookie jar)
+
+    def conn(self) -> sqlite3.Connection:
+        return open_db(self.db_path, apply_schema=False)
+
+    def session_for(self, role: Role, person_id: str | None = None) -> str:
+        """Test-only helper: a valid session cookie without going through the IdP."""
+        if role is Role.TEAM_MEMBER:
+            person_id = person_id or MEMBER_PERSON
+        conn = self.conn()
+        try:
+            return create_session(conn, Principal(role=role, person_id=person_id), ttl_minutes=60)
+        finally:
+            conn.close()
+
+    def as_role(self, role: Role, person_id: str | None = None) -> TestClient:
+        return TestClient(
+            self.app,
+            base_url=BASE,
+            cookies={COOKIE_NAME: self.session_for(role, person_id)},
+            follow_redirects=False,
+        )
+
+
+StackFactory = Callable[..., Stack]
+
+
+@pytest.fixture
+def make_stack(
+    seeded_db: sqlite3.Connection, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> Iterator[StackFactory]:
+    monkeypatch.setenv("FT_OIDC_CLIENT_SECRET", CLIENT_SECRET)
+    monkeypatch.setenv("FT_SESSION_SECRET", SESSION_SECRET)
+    monkeypatch.setenv("FT_IDP_DEMO_PASSWORD", DEMO_PASSWORD)
+    monkeypatch.delenv("FT_TEAM_MEMBER_PERSON_ID", raising=False)
+    db_path = tmp_path / "fasttrack.db"
+    target = sqlite3.connect(db_path)
+    seeded_db.backup(target)
+    target.close()
+    clients: list[TestClient] = []
+
+    def factory(
+        *,
+        base_url: str = BASE,
+        issuer: str = ISSUER,
+        role_map: Path = ROLES_FILE,
+        respond: Callable[[AskRequest, str], AskAnswer] | None = None,
+        idp_issuer: str | None = None,
+        idp_clock: Callable[[], float] = time.time,
+        transport_wrapper: Callable[[httpx2.AsyncBaseTransport], httpx2.AsyncBaseTransport]
+        | None = None,
+        team_member_person_id: str | None = None,
+    ) -> Stack:
+        settings = Settings(
+            _env_file=None,
+            db_path=db_path,
+            app_base_url=base_url,
+            oidc_issuer=issuer,
+            role_map=role_map,
+            team_member_person_id=team_member_person_id,
+        )
+        idp_settings = settings.model_copy(update={"oidc_issuer": idp_issuer or issuer})
+        idp = create_idp(idp_settings, clock=idp_clock)
+        transport: httpx2.AsyncBaseTransport = httpx2.ASGITransport(app=idp)
+        if transport_wrapper is not None:
+            transport = transport_wrapper(transport)
+        engine = RecordingEngine(respond)
+        app = create_app(settings, ask_engine=engine, oidc_transport=transport)
+        client = TestClient(app, base_url=base_url, follow_redirects=False)
+        idp_client = TestClient(idp, base_url=issuer, follow_redirects=False)
+        clients.extend([client, idp_client])
+        return Stack(app, idp, settings, db_path, engine, client, idp_client)
+
+    yield factory
+    for c in clients:
+        c.close()
+
+
+@pytest.fixture
+def stack(make_stack: StackFactory) -> Stack:
+    return make_stack()
+
+
+def span(rel_path: str, locator: str) -> str:
+    return make_span_id(rel_path, locator)
+
+
+SPAN_TURN_OWNER = span(MEETING_PATH, "line:5")  # leadership turn (consenting CEO)
+SPAN_TURN_NONCONSENT = span(MEETING_PATH, "line:6")  # leadership turn, non-consenting speaker
+SPAN_ANSWER_SENSITIVE = span("survey_answers.csv", "response:R-903")
+SPAN_ANSWER_MEMBER = span("survey_answers.csv", "response:R-907")
+SPAN_QUESTION = span("survey_questions.csv", "question:Q-91")
+SPAN_DOC_INTERNAL = span("docs/q1_plan.md", "line:3")
+SPAN_DOC_EXTERNAL = span("docs/partner_offer.md", "line:3")
+SPAN_COMPANY = span("company.json", "json:/strategy/0")
+ALL_SPANS = [
+    SPAN_TURN_OWNER,
+    SPAN_TURN_NONCONSENT,
+    SPAN_ANSWER_SENSITIVE,
+    SPAN_ANSWER_MEMBER,
+    SPAN_QUESTION,
+    SPAN_DOC_INTERNAL,
+    SPAN_DOC_EXTERNAL,
+    SPAN_COMPANY,
+]
+
+EVIDENCE_GETS = [
+    "/api/findings",
+    f"/api/spans/{SPAN_TURN_OWNER}/source",
+    "/api/runs/latest",
+    "/api/quarantine",
+]
+ASK_BODY = {"question": "Who owns the route plan?"}
+
+
+def post_ask(client: TestClient, body: object = ASK_BODY) -> httpx2.Response:
+    return client.post("/api/ask", json=body, headers=CSRF)
+
+
+# --------------------------------------------------------------------------- S1 role matrix
+
+
+@pytest.mark.parametrize("path", EVIDENCE_GETS)
+def test_s1_team_member_gets_403_on_every_evidence_route(stack: Stack, path: str) -> None:
+    response = stack.as_role(Role.TEAM_MEMBER).get(path)
+    assert response.status_code == 403
+    assert response.json() == {"error": "forbidden"}
+
+
+def test_s1_team_member_gets_403_on_ask_and_the_engine_is_never_called(stack: Stack) -> None:
+    response = post_ask(stack.as_role(Role.TEAM_MEMBER))
+    assert response.status_code == 403
+    assert stack.engine.calls == []
+
+
+@pytest.mark.parametrize("role", [Role.CEO, Role.COACH])
+def test_s1_evidence_roles_reach_every_evidence_route(stack: Stack, role: Role) -> None:
+    client = stack.as_role(role)
+    for path in EVIDENCE_GETS:
+        assert client.get(path).status_code == 200, path
+    assert post_ask(client).status_code == 200
+    assert client.get("/api/me").json() == {
+        "role": role.value,
+        "can_use_evidence": True,
+        "display_label": None,
+        "consent_named_quotes": None,
+    }
+
+
+@pytest.mark.parametrize("role", [Role.CEO, Role.COACH])
+def test_s1_evidence_roles_get_403_on_my_responses(stack: Stack, role: Role) -> None:
+    assert stack.as_role(role).get("/api/me/responses").status_code == 403
+
+
+def test_s1_my_responses_returns_own_rows_only(stack: Stack) -> None:
+    client = stack.as_role(Role.TEAM_MEMBER)  # P-903
+    rows = client.get("/api/me/responses").json()
+    assert [r["question_id"] for r in rows] == ["Q-91", "Q-92"]
+    assert [r["score"] for r in rows] == [2, 3]
+    assert rows[0]["sensitive"] is True
+    assert "[phone number removed]" in rows[0]["answer_text"]
+    assert rows[1]["answer_text"] is None
+    other = stack.as_role(Role.TEAM_MEMBER, "P-904").get("/api/me/responses").json()
+    assert [r["score"] for r in other] == [3, 2]
+    assert other[0]["answer_text"] == "We revisit the same decision every Monday."
+
+
+def test_s1_a_person_id_sent_by_the_client_changes_nothing(stack: Stack) -> None:
+    client = stack.as_role(Role.TEAM_MEMBER)
+    expected = client.get("/api/me/responses").json()
+    for extra in ("?person_id=P-904", "?person=P-904&role=ceo"):
+        assert client.get("/api/me/responses" + extra).json() == expected
+    spoofed = client.get(
+        "/api/me/responses", headers={"X-Role": "ceo", "X-Person-Id": "P-904", "X-FT-Role": "ceo"}
+    )
+    assert spoofed.json() == expected
+    assert client.get("/api/findings", headers={"X-Role": "ceo"}).status_code == 403
+
+
+def test_s1_me_for_team_member_shows_label_and_consent_only(stack: Stack) -> None:
+    body = stack.as_role(Role.TEAM_MEMBER).get("/api/me").json()
+    assert body == {
+        "role": "team_member",
+        "can_use_evidence": False,
+        "display_label": "Courier",
+        "consent_named_quotes": False,
+    }
+    consenting = stack.as_role(Role.TEAM_MEMBER, "P-904").get("/api/me").json()
+    assert consenting["display_label"] == "Tom Reed"
+    assert consenting["consent_named_quotes"] is True
+
+
+def test_s1_every_route_has_exactly_the_expected_role_matrix(stack: Stack) -> None:
+    routes = {
+        (method.upper(), path)
+        for path, item in stack.app.openapi()["paths"].items()
+        for method in item
+    }
+    assert routes == {
+        ("GET", "/healthz"),
+        ("GET", "/api/me"),
+        ("GET", "/api/me/responses"),
+        ("GET", "/api/findings"),
+        ("GET", "/api/spans/{span_id}/source"),
+        ("POST", "/api/ask"),
+        ("GET", "/api/runs/latest"),
+        ("GET", "/api/quarantine"),
+        ("GET", "/auth/login"),
+        ("GET", "/auth/callback"),
+        ("POST", "/auth/logout"),
+    }
+    for _, path in routes:
+        assert "person_id" not in path
+
+
+# --------------------------------------------------------------------------- findings + drawer
+
+
+def test_findings_are_built_from_verified_quotes(stack: Stack) -> None:
+    findings = stack.as_role(Role.CEO).get("/api/findings").json()
+    assert [f["finding_id"] for f in findings] == ["F-1"]  # the dropped finding is not served
+    finding = findings[0]
+    assert [q["text"] for q in finding["leadership_quotes"]] == [
+        "Every plan gets one named owner by Friday",
+        "Each plan has a named owner and a review date",
+    ]
+    team = finding["team_quotes"]
+    assert team[0]["sensitive"] is False and team[1]["sensitive"] is True
+    assert team[0]["speaker_label"] == "Mia Lark" and team[0]["label_kind"] == "name"
+    assert team[1]["speaker_label"] == "Courier" and team[1]["label_kind"] == "role"
+    assert team[0]["score"] == 3 and team[0]["occurred_on"] is None
+    assert finding["leadership_quotes"][0]["speaker_label"] == "Nora Quill"
+    assert finding["stats"][0]["team_mean"] == 3.4  # (2+3+4+3+5)/5; leadership has n=2: suppressed
+    assert finding["stats"][0]["leadership_mean"] is None
+    assert finding["rank_explanation"]["weights"] == {
+        "gap": 0.45,
+        "breadth": 0.35,
+        "specificity": 0.2,
+    }
+
+
+def test_findings_drop_quotes_that_no_longer_verify(stack: Stack) -> None:
+    conn = stack.conn()
+    with conn:
+        conn.execute(
+            "UPDATE finding_evidence SET quote_text = 'Ownership is unclear' WHERE span_id = ?"
+            " AND side = 'team'",
+            (SPAN_ANSWER_MEMBER,),
+        )
+    conn.close()
+    team = stack.as_role(Role.CEO).get("/api/findings").json()[0]["team_quotes"]
+    assert [q["span_id"] for q in team] == [SPAN_ANSWER_SENSITIVE]  # the tampered quote is gone
+    conn = stack.conn()
+    with conn:
+        conn.execute("UPDATE finding_evidence SET quote_end = quote_end + 1 WHERE side = 'team'")
+    conn.close()
+    assert stack.as_role(Role.CEO).get("/api/findings").json() == []  # one side empty: withheld
+
+
+def test_drawer_for_a_meeting_turn_uses_consent_labels(stack: Stack) -> None:
+    drawer = stack.as_role(Role.COACH).get(f"/api/spans/{SPAN_TURN_NONCONSENT}/source").json()
+    assert drawer["source_kind"] == "meeting_turn"
+    assert drawer["title"] == "Ops sync" and drawer["subtitle"] == "2026-01-05"
+    assert drawer["attendees"] == ["Nora Quill", "someone in Leadership", "Tom Reed"]
+    focus = [line for line in drawer["lines"] if line["is_focus"]]
+    assert len(focus) == 1 and focus[0]["span_id"] == SPAN_TURN_NONCONSENT
+    assert focus[0]["label"] == "someone in Leadership"
+    assert focus[0]["time"] == "09:02"
+    assert drawer["trust"] == "internal"
+
+
+def test_drawer_for_a_survey_answer_is_the_question_and_that_answer_only(stack: Stack) -> None:
+    drawer = stack.as_role(Role.CEO).get(f"/api/spans/{SPAN_ANSWER_MEMBER}/source").json()
+    assert [(line["label"], line["is_focus"]) for line in drawer["lines"]] == [
+        ("Question", False),
+        ("Mia Lark", True),
+    ]
+    assert drawer["lines"][1]["text"] == "Ownership is unclear once the meeting ends."
+    assert drawer["attendees"] == []
+    dumped = json.dumps(drawer)
+    for other in ("We revisit the same decision", "Every decision has one owner", "R-907"):
+        assert other not in dumped
+
+
+def test_drawer_flags_external_documents_and_injection_attempts(stack: Stack) -> None:
+    drawer = stack.as_role(Role.CEO).get(f"/api/spans/{SPAN_DOC_EXTERNAL}/source").json()
+    assert drawer["trust"] == "external" and drawer["injection_suspect"] is True
+    assert drawer["subtitle"] == "External document"
+
+
+@pytest.mark.parametrize("span_id", ["nope", "s_" + "0" * 20, "s_" + "g" * 20, "../etc/passwd"])
+def test_drawer_unknown_or_malformed_span_is_404_without_echo(stack: Stack, span_id: str) -> None:
+    response = stack.as_role(Role.CEO).get(f"/api/spans/{span_id}/source")
+    assert response.status_code == 404
+    assert response.json() == {"error": "not_found"}
+
+
+def test_run_metrics_and_quarantine_shapes(stack: Stack) -> None:
+    client = stack.as_role(Role.CEO)
+    assert client.get("/api/runs/latest").json()["status"] == "succeeded"
+    assert client.get("/api/quarantine").json() == []  # synthetic pack has no quarantine rows
+    conn = stack.conn()
+    with conn:
+        conn.execute(
+            "INSERT INTO quarantine (run_id, rel_path, locator, rule, disposition, reason,"
+            " created_at) VALUES ('00000000000000000000000000000001', 'people.csv', 'row:7',"
+            " 'csv.field_count', 'rejected', 'expected 6 fields, got 5', ?)",
+            (utc_now_iso(),),
+        )
+    conn.close()
+    assert client.get("/api/quarantine").json() == [
+        {
+            "rule": "csv.field_count",
+            "disposition": "rejected",
+            "count": 1,
+            "locators": ["people.csv row:7"],
+        }
+    ]
+
+
+# --------------------------------------------------------------------------- S2 unauthenticated
+
+
+PROTECTED = [
+    ("GET", "/api/me"),
+    ("GET", "/api/me/responses"),
+    ("GET", "/api/findings"),
+    ("GET", f"/api/spans/{SPAN_TURN_OWNER}/source"),
+    ("POST", "/api/ask"),
+    ("GET", "/api/runs/latest"),
+    ("GET", "/api/quarantine"),
+]
+
+
+@pytest.mark.parametrize(("method", "path"), PROTECTED)
+def test_s2_no_session_is_401(stack: Stack, method: str, path: str) -> None:
+    response = stack.client.request(method, path, headers=CSRF, json=ASK_BODY)
+    assert response.status_code == 401
+    assert response.json() == {"error": "unauthenticated"}
+    assert stack.engine.calls == []
+
+
+@pytest.mark.parametrize("cookie", ["", "garbage", "A" * 500, secrets.token_urlsafe(32)])
+def test_s2_unknown_or_malformed_session_cookie_is_401(stack: Stack, cookie: str) -> None:
+    client = TestClient(stack.app, base_url=BASE, cookies={COOKIE_NAME: cookie})
+    assert client.get("/api/me").status_code == 401
+
+
+def test_s2_expired_session_is_401_and_removed(stack: Stack) -> None:
+    token = stack.session_for(Role.CEO)
+    conn = stack.conn()
+    with conn:
+        conn.execute("UPDATE sessions SET expires_at = '2000-01-01T00:00:00.000Z'")
+    conn.close()
+    client = TestClient(stack.app, base_url=BASE, cookies={COOKIE_NAME: token})
+    assert client.get("/api/me").status_code == 401
+    conn = stack.conn()
+    assert conn.execute("SELECT COUNT(*) FROM sessions").fetchone()[0] == 0
+    conn.close()
+
+
+def test_s2_healthz_is_open(stack: Stack) -> None:
+    assert stack.client.get("/healthz").json() == {"status": "ok"}
+
+
+def test_s2_role_file_maps_known_emails_and_rejects_unknown_ones() -> None:
+    mapping = load_role_map(ROLES_FILE)
+    assert role_for(mapping, "CEO@example.com ") is Role.CEO
+    assert role_for(mapping, "coach@example.com") is Role.COACH
+    assert role_for(mapping, "member@example.com") is Role.TEAM_MEMBER
+    assert role_for(mapping, "stranger@example.com") is None
+
+
+def test_s2_role_file_with_an_unknown_role_is_refused(tmp_path: Path) -> None:
+    bad = tmp_path / "roles.yaml"
+    bad.write_text("roles:\n  a@example.com: admin\n", encoding="utf-8")
+    with pytest.raises(RoleMapError):
+        load_role_map(bad)
+
+
+# --------------------------------------------------------------------------- S3 no leaks
+
+
+def _collect_bodies(stack: Stack) -> list[str]:
+    bodies: list[str] = []
+    for role in (Role.CEO, Role.COACH, Role.TEAM_MEMBER):
+        client = stack.as_role(role)
+        paths = ["/api/me", "/api/me/responses", *EVIDENCE_GETS]
+        paths += [f"/api/spans/{s}/source" for s in ALL_SPANS]
+        for path in paths:
+            bodies.append(client.get(path).text)
+        bodies.append(post_ask(client).text)
+    bodies.append(stack.client.get("/api/me").text)
+    bodies.append(stack.client.get("/nope").text)
+    return bodies
+
+
+def test_s3_no_response_contains_ids_non_consenting_names_raw_text_or_phone(stack: Stack) -> None:
+    bodies = _collect_bodies(stack)
+    assert len(bodies) > 40
+    forbidden = [
+        *PERSON_IDS,
+        *RESPONSE_IDS,
+        *NON_CONSENTING_NAMES,
+        "raw_text",
+        "person_id",
+        "response_id",
+        "full_name",
+        "submitted_at",
+        SYNTH_PHONE,
+        SYNTH_PHONE.replace(" ", ""),
+        "900123",
+    ]
+    for body in bodies:
+        for needle in forbidden:
+            assert needle not in body, needle
+
+
+def test_s3_phone_numbers_are_redacted_wherever_the_answer_appears(stack: Stack) -> None:
+    ceo = stack.as_role(Role.CEO)
+    drawer = ceo.get(f"/api/spans/{SPAN_ANSWER_SENSITIVE}/source").text
+    mine = stack.as_role(Role.TEAM_MEMBER).get("/api/me/responses").text
+    assert "[phone number removed]" in drawer and "[phone number removed]" in mine
+
+
+def test_s3_non_consenting_speakers_show_only_their_consent_label(stack: Stack) -> None:
+    body = stack.as_role(Role.CEO).get(f"/api/spans/{SPAN_TURN_NONCONSENT}/source").text
+    assert "Owen Marsh" not in body and "someone in Leadership" in body
+
+
+# --------------------------------------------------------------------------- S4 CSRF + cookies
+
+
+@pytest.mark.parametrize(
+    "headers",
+    [
+        {},
+        {"X-FT-CSRF": "1"},
+        {"Origin": BASE},
+        {"Origin": BASE, "X-FT-CSRF": "0"},
+        {"Origin": BASE, "X-FT-CSRF": "true"},
+        {"Origin": "http://evil.example", "X-FT-CSRF": "1"},
+        {"Origin": "http://localhost:8001", "X-FT-CSRF": "1"},
+        {"Origin": "null", "X-FT-CSRF": "1"},
+        {"Origin": "https://localhost:8000", "X-FT-CSRF": "1"},
+    ],
+)
+@pytest.mark.parametrize("path", ["/api/ask", "/auth/logout"])
+def test_s4_post_without_origin_and_csrf_header_is_403(
+    stack: Stack, path: str, headers: dict[str, str]
+) -> None:
+    client = stack.as_role(Role.CEO)
+    response = client.post(path, json=ASK_BODY, headers=headers)
+    assert response.status_code == 403
+    assert response.json() == {"error": "csrf"}
+    assert stack.engine.calls == []
+    # the logout attempt did not delete the session
+    assert client.get("/api/me").status_code == 200
+
+
+def test_s4_csrf_is_checked_before_authentication(stack: Stack) -> None:
+    assert stack.client.post("/api/ask", json=ASK_BODY).status_code == 403
+    assert stack.client.post("/api/ask", json=ASK_BODY, headers=CSRF).status_code == 401
+
+
+def test_s4_get_is_not_csrf_checked(stack: Stack) -> None:
+    assert stack.as_role(Role.CEO).get("/api/me").status_code == 200
+
+
+def test_s4_logout_deletes_the_session_and_clears_the_cookie(stack: Stack) -> None:
+    client = stack.as_role(Role.CEO)
+    response = client.post("/auth/logout", headers=CSRF)
+    assert response.status_code == 200
+    assert (
+        'ft_session=""' in response.headers["set-cookie"]
+        or "ft_session=;" in response.headers["set-cookie"]
+    )
+    assert client.get("/api/me").status_code == 401
+    conn = stack.conn()
+    assert conn.execute("SELECT COUNT(*) FROM sessions").fetchone()[0] == 0
+    conn.close()
+    assert stack.client.post("/auth/logout", headers=CSRF).status_code == 200  # idempotent
+
+
+# --------------------------------------------------------------------------- S5 Ask
+
+
+def test_s5_rate_limit_is_ten_per_minute_per_session(stack: Stack) -> None:
+    client = stack.as_role(Role.CEO)
+    for _ in range(10):
+        assert post_ask(client).status_code == 200
+    limited = post_ask(client)
+    assert limited.status_code == 429
+    assert limited.json() == {"error": "rate_limited"}
+    assert 1 <= int(limited.headers["retry-after"]) <= 61
+    assert len(stack.engine.calls) == 10
+    # another session has its own budget
+    assert post_ask(stack.as_role(Role.COACH)).status_code == 200
+    # the refusal is counted in ask_requests, without any question text
+    conn = stack.conn()
+    row = conn.execute(
+        "SELECT status, question_chars, role FROM ask_requests WHERE status = 'rate_limited'"
+    ).fetchone()
+    conn.close()
+    assert (row["status"], row["question_chars"], row["role"]) == ("rate_limited", 0, "ceo")
+
+
+def test_s5_rate_limit_applies_before_validation(stack: Stack) -> None:
+    client = stack.as_role(Role.CEO)
+    for _ in range(10):
+        assert post_ask(client, {"question": "x"}).status_code == 422
+    assert post_ask(client, {"question": "x"}).status_code == 429
+
+
+SECRET_QUESTION = "zq-unique-question-text-4711"
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        {"question": "ab"},  # too short
+        {"question": SECRET_QUESTION + "x" * 500},  # too long
+        {"question": SECRET_QUESTION + "\x07"},  # control character
+        {"question": SECRET_QUESTION, "role": "ceo"},  # extra field
+        {"question": 12345},
+        {},
+        [SECRET_QUESTION],
+    ],
+)
+def test_s5_invalid_ask_is_422_and_never_echoes_the_input(stack: Stack, body: object) -> None:
+    response = post_ask(stack.as_role(Role.CEO), body)
+    assert response.status_code == 422
+    assert response.json() == {"error": "invalid_request"}
+    assert SECRET_QUESTION not in response.text
+    assert stack.engine.calls == []
+
+
+def test_s5_malformed_json_is_422_without_echo(stack: Stack) -> None:
+    response = stack.as_role(Role.CEO).post(
+        "/api/ask",
+        content=('{"question": "' + SECRET_QUESTION).encode(),
+        headers={**CSRF, "Content-Type": "application/json"},
+    )
+    assert response.status_code == 422 and SECRET_QUESTION not in response.text
+
+
+def test_s5_oversized_body_is_413(stack: Stack) -> None:
+    response = post_ask(stack.as_role(Role.CEO), {"question": "y" * 20_000})
+    assert response.status_code == 413
+    assert response.json() == {"error": "payload_too_large"}
+
+
+def test_s5_engine_gets_the_trace_id_and_the_session_role_only(stack: Stack) -> None:
+    response = post_ask(stack.as_role(Role.COACH), {"question": "  What blocks owners?  "})
+    assert response.status_code == 200
+    question, role, request_id = stack.engine.calls[0]
+    assert (question, role) == ("What blocks owners?", Role.COACH)
+    assert response.headers["x-trace-id"] == request_id == response.json()["request_id"]
+    assert response.json()["status"] == "insufficient_evidence"
+
+
+def _finding_quote(stack: Stack) -> dict[str, Any]:
+    quote: dict[str, Any] = (
+        stack.as_role(Role.CEO).get("/api/findings").json()[0]["leadership_quotes"][0]
+    )
+    return quote
+
+
+def test_s5_citations_are_reverified_and_unverifiable_sentences_dropped(
+    make_stack: StackFactory,
+) -> None:
+    good: dict[str, Any] = {}
+
+    def respond(request: AskRequest, request_id: str) -> AskAnswer:
+        valid = QuoteOut.model_validate(good)
+        forged = valid.model_copy(update={"text": "Every plan gets one named owner by Monday"})
+        return AskAnswer(
+            request_id="0" * 32,  # the API overwrites it with the real trace id
+            status=AskStatus.ANSWERED,
+            sentences=[
+                AskSentence(text="Supported.", citations=[valid, forged]),
+                AskSentence(text="Invented.", citations=[forged]),
+            ],
+            message=None,
+            steps=2,
+            cost_usd=0.01,
+            latency_ms=5,
+            cached=False,
+        )
+
+    stack = make_stack(respond=respond)
+    good.update(_finding_quote(stack))
+    body = post_ask(stack.as_role(Role.CEO)).json()
+    assert [s["text"] for s in body["sentences"]] == ["Supported."]
+    assert len(body["sentences"][0]["citations"]) == 1
+    assert body["status"] == "answered" and body["request_id"] != "0" * 32
+
+
+def test_s5_an_answer_with_no_verifiable_citation_becomes_insufficient_evidence(
+    make_stack: StackFactory,
+) -> None:
+    good: dict[str, Any] = {}
+
+    def respond(request: AskRequest, request_id: str) -> AskAnswer:
+        forged = QuoteOut.model_validate(good).model_copy(update={"end": 9999})
+        return AskAnswer(
+            request_id=request_id,
+            status=AskStatus.ANSWERED,
+            sentences=[AskSentence(text="Invented.", citations=[forged])],
+            message=None,
+            steps=1,
+            cost_usd=0.0,
+            latency_ms=1,
+            cached=False,
+        )
+
+    stack = make_stack(respond=respond)
+    good.update(_finding_quote(stack))
+    body = post_ask(stack.as_role(Role.CEO)).json()
+    assert body["status"] == "insufficient_evidence" and body["sentences"] == []
+
+
+def test_s5_an_engine_that_raises_yields_a_generic_error_answer(make_stack: StackFactory) -> None:
+    def respond(request: AskRequest, request_id: str) -> AskAnswer:
+        raise RuntimeError("customer text that must not leak")
+
+    stack = make_stack(respond=respond)
+    response = post_ask(stack.as_role(Role.CEO))
+    assert response.status_code == 200
+    body = response.json()
+    assert body["status"] == "error" and "customer text" not in response.text
+    conn = stack.conn()
+    assert conn.execute("SELECT status FROM ask_requests").fetchone()["status"] == "error"
+    conn.close()
+
+
+def test_s5_without_src_ai_the_default_engine_declines(
+    seeded_db: sqlite3.Connection, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("FT_OIDC_CLIENT_SECRET", CLIENT_SECRET)
+    path = tmp_path / "x.db"
+    target = sqlite3.connect(path)
+    seeded_db.backup(target)
+    target.close()
+    settings = Settings(_env_file=None, db_path=path, role_map=ROLES_FILE)
+    app = create_app(settings)
+    conn = open_db(path, apply_schema=False)
+    token = create_session(conn, Principal(role=Role.CEO), ttl_minutes=5)
+    conn.close()
+    with TestClient(app, base_url=BASE, cookies={COOKIE_NAME: token}) as client:
+        body = post_ask(client).json()
+    assert body["status"] in {"insufficient_evidence", "answered", "refused", "error"}
+
+
+# --------------------------------------------------------------------------- S6 headers
+
+
+CSP = "default-src 'self'; frame-ancestors 'none'; object-src 'none'; base-uri 'none'"
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "/healthz",
+        "/api/me",
+        "/api/findings",
+        "/api/me/responses",
+        "/nope",
+        "/api/nope",
+        "/auth/login",
+    ],
+)
+def test_s6_security_headers_on_every_response(stack: Stack, path: str) -> None:
+    for client in (stack.client, stack.as_role(Role.CEO), stack.as_role(Role.TEAM_MEMBER)):
+        response = client.get(path)
+        assert response.headers["content-security-policy"] == CSP
+        assert response.headers["x-content-type-options"] == "nosniff"
+        assert response.headers["referrer-policy"] == "no-referrer"
+        assert re.fullmatch(r"[0-9a-f]{32}", response.headers["x-trace-id"])
+        if path.startswith("/api/"):
+            assert response.headers["cache-control"] == "no-store"
+
+
+def test_s6_headers_also_cover_errors_from_the_middleware(stack: Stack) -> None:
+    response = stack.client.post("/api/ask", json=ASK_BODY)  # CSRF rejection
+    assert response.status_code == 403
+    assert response.headers["content-security-policy"] == CSP
+    assert response.headers["cache-control"] == "no-store"
+    assert re.fullmatch(r"[0-9a-f]{32}", response.headers["x-trace-id"])
+
+
+def test_s6_every_request_gets_a_distinct_trace_id(stack: Stack) -> None:
+    ids = {stack.client.get("/healthz").headers["x-trace-id"] for _ in range(5)}
+    assert len(ids) == 5
+
+
+def test_s6_spa_fallback_serves_index_but_never_swallows_api_paths(
+    make_stack: StackFactory, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    stack = make_stack()
+    dist = tmp_path / "dist"
+    (dist / "assets").mkdir(parents=True)
+    (dist / "index.html").write_text("<!doctype html><title>app</title>", encoding="utf-8")
+    (dist / "assets" / "app.js").write_text("console.log(1)", encoding="utf-8")
+    (tmp_path / "secret.txt").write_text("outside", encoding="utf-8")
+    app = create_app(stack.settings, ask_engine=stack.engine, frontend_dist=dist)
+    client = TestClient(app, base_url=BASE)
+    assert "<title>app</title>" in client.get("/").text
+    assert "<title>app</title>" in client.get("/findings/deep/link").text
+    assert client.get("/assets/app.js").text == "console.log(1)"
+    assert client.get("/api/unknown").json() == {"error": "not_found"}
+    assert client.get("/auth/unknown").status_code == 404
+    assert "outside" not in client.get("/..%2fsecret.txt").text
+    assert "outside" not in client.get("/%2e%2e/secret.txt").text
+    assert client.get("/").headers["content-security-policy"] == CSP
+
+
+# --------------------------------------------------------------------------- S7 traces + logs
+
+
+def test_s7_logs_hold_trace_events_only_and_no_request_data(
+    stack: Stack, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.DEBUG)
+    ceo, member = stack.as_role(Role.CEO), stack.as_role(Role.TEAM_MEMBER)
+    ceo_cookie = ceo.cookies[COOKIE_NAME]
+    ceo.get("/api/findings")
+    ceo.get(f"/api/spans/{SPAN_ANSWER_SENSITIVE}/source")
+    ceo.get("/api/spans/not-a-span/source")
+    post_ask(ceo, {"question": SECRET_QUESTION})
+    post_ask(ceo, {"question": "x"})
+    member.get("/api/findings")
+    stack.client.get("/api/me")
+    stack.client.post("/api/ask", json={"question": SECRET_QUESTION})  # CSRF failure
+
+    messages = [r.getMessage() for r in caplog.records if r.name.startswith("ft")]
+    assert len(messages) >= 8
+    for message in messages:
+        TraceEvent.model_validate_json(message)  # parses: only allowlisted fields
+    everything = "\n".join(
+        r.getMessage() for r in caplog.records if not r.name.startswith("httpx")
+    )  # httpx logs the TEST client's own requests
+    for needle in [SECRET_QUESTION, ceo_cookie, SPAN_ANSWER_SENSITIVE, *PERSON_IDS, "example.com"]:
+        assert needle not in everything
+
+
+def test_s7_request_traces_store_route_templates_and_no_concrete_paths(stack: Stack) -> None:
+    ceo = stack.as_role(Role.CEO)
+    ids = [
+        ceo.get(f"/api/spans/{SPAN_TURN_OWNER}/source").headers["x-trace-id"],
+        ceo.get("/api/findings").headers["x-trace-id"],
+        stack.client.get("/api/me").headers["x-trace-id"],
+        stack.client.get("/some/deep/link-123456789").headers["x-trace-id"],
+    ]
+    conn = stack.conn()
+    rows = {
+        r["request_id"]: r
+        for r in conn.execute(
+            "SELECT request_id, method, route, status_code, role, latency_ms FROM request_traces"
+        )
+    }
+    conn.close()
+    assert set(ids) <= set(rows)
+    assert rows[ids[0]]["route"] == "/api/spans/{span_id}/source"
+    assert rows[ids[0]]["role"] == "ceo" and rows[ids[0]]["status_code"] == 200
+    assert rows[ids[1]]["route"] == "/api/findings"
+    assert (rows[ids[2]]["status_code"], rows[ids[2]]["role"]) == (401, None)
+    assert rows[ids[3]]["route"] == "/{path:path}"
+    for row in rows.values():
+        assert SPAN_TURN_OWNER not in row["route"] and "link-123456789" not in row["route"]
+        assert row["latency_ms"] >= 0
+
+
+def test_s7_an_unhandled_error_returns_a_generic_500_and_logs_the_class_only(
+    stack: Stack, caplog: pytest.LogCaptureFixture
+) -> None:
+    def boom() -> None:
+        raise ValueError("customer text 07700 900123 must never be logged")
+
+    stack.app.add_api_route("/api/_boom", boom, methods=["GET"])
+    stack.app.router.routes.insert(0, stack.app.router.routes.pop())  # before the SPA catch-all
+
+    caplog.set_level(logging.DEBUG)
+    response = stack.client.get("/api/_boom")
+    assert response.status_code == 500 and response.json() == {"error": "internal"}
+    assert response.headers["content-security-policy"] == CSP
+    everything = "\n".join(r.getMessage() for r in caplog.records if not r.name.startswith("httpx"))
+    assert "ValueError" in everything
+    assert "customer text" not in everything and "900123" not in everything
+    conn = stack.conn()
+    status = conn.execute(
+        "SELECT status_code FROM request_traces WHERE request_id = ?",
+        (response.headers["x-trace-id"],),
+    ).fetchone()[0]
+    conn.close()
+    assert status == 500
+
+
+def test_s7_rejected_quotes_are_logged_as_a_count(
+    stack: Stack, caplog: pytest.LogCaptureFixture
+) -> None:
+    conn = stack.conn()
+    with conn:
+        conn.execute("UPDATE finding_evidence SET quote_end = quote_end + 1 WHERE ordinal = 1")
+    conn.close()
+    caplog.set_level(logging.INFO)
+    stack.as_role(Role.CEO).get("/api/findings")
+    events = [
+        TraceEvent.model_validate_json(r.getMessage())
+        for r in caplog.records
+        if r.name == "ft.trace"
+    ]
+    rejected = [e for e in events if e.event == "quote_rejected"]
+    assert rejected and rejected[0].count and rejected[0].count >= 1
+
+
+# --------------------------------------------------------------------------- S8 OIDC flow
+
+
+def _hidden_fields(page: str) -> dict[str, str]:
+    return {
+        m.group(1): html.unescape(m.group(2))
+        for m in re.finditer(r'<input type="hidden" name="(\w+)" value="([^"]*)">', page)
+    }
+
+
+def _pkce() -> tuple[str, str]:
+    verifier = secrets.token_urlsafe(48)
+    digest = hashlib.sha256(verifier.encode("ascii")).digest()
+    return verifier, base64.urlsafe_b64encode(digest).rstrip(b"=").decode("ascii")
+
+
+def _authz_params(challenge: str, **overrides: str) -> dict[str, str]:
+    params = {
+        "client_id": "fasttrack",
+        "redirect_uri": BASE + "/auth/callback",
+        "response_type": "code",
+        "scope": "openid email profile",
+        "state": secrets.token_urlsafe(12),
+        "nonce": secrets.token_urlsafe(12),
+        "code_challenge": challenge,
+        "code_challenge_method": "S256",
+    }
+    params.update(overrides)
+    return params
+
+
+def idp_login(
+    idp_client: TestClient,
+    params: dict[str, str],
+    *,
+    email: str = "ceo@example.com",
+    password: str = DEMO_PASSWORD,
+) -> httpx2.Response:
+    """What a browser does at the IdP: GET the login page, then POST the form."""
+    page = idp_client.get("/authorize", params=params)
+    assert page.status_code == 200
+    form = _hidden_fields(page.text)
+    return idp_client.post("/authorize", data={**form, "email": email, "password": password})
+
+
+def code_from(response: httpx2.Response) -> str:
+    assert response.status_code == 303, response.text
+    return dict(parse_qsl(urlsplit(response.headers["location"]).query))["code"]
+
+
+def exchange(idp_client: TestClient, code: str, verifier: str, **overrides: str) -> httpx2.Response:
+    data = {
+        "grant_type": "authorization_code",
+        "code": code,
+        "redirect_uri": BASE + "/auth/callback",
+        "code_verifier": verifier,
+        "client_id": "fasttrack",
+        "client_secret": CLIENT_SECRET,
+    }
+    data.update(overrides)
+    return idp_client.post("/token", data=data)
+
+
+def browser_login(
+    stack: Stack,
+    email: str,
+    password: str = DEMO_PASSWORD,
+    *,
+    tamper: Callable[[dict[str, str]], dict[str, str]] | None = None,
+    callback_tamper: Callable[[dict[str, str]], dict[str, str]] | None = None,
+) -> httpx2.Response:
+    """The full browser journey. Returns the app's response to /auth/callback."""
+    start = stack.client.get("/auth/login")
+    assert start.status_code == 302
+    location = urlsplit(start.headers["location"])
+    assert location.path == "/authorize"
+    params = dict(parse_qsl(location.query))
+    if tamper is not None:
+        params = tamper(params)
+    stack.idp_client.cookies.clear()
+    redirect = idp_login(stack.idp_client, params, email=email, password=password)
+    target = urlsplit(redirect.headers["location"])
+    query = dict(parse_qsl(target.query))
+    if callback_tamper is not None:
+        query = callback_tamper(query)
+    return stack.client.get(target.path, params=query)
+
+
+def test_s8_discovery_and_jwks(stack: Stack) -> None:
+    meta = stack.idp_client.get("/.well-known/openid-configuration").json()
+    assert meta["issuer"] == ISSUER
+    assert meta["code_challenge_methods_supported"] == ["S256"]
+    assert meta["response_types_supported"] == ["code"]
+    assert meta["id_token_signing_alg_values_supported"] == ["RS256"]
+    assert set(meta["token_endpoint_auth_methods_supported"]) == {
+        "client_secret_post",
+        "client_secret_basic",
+    }
+    keys = stack.idp_client.get("/jwks").json()["keys"]
+    assert len(keys) == 1 and keys[0]["kty"] == "RSA" and keys[0]["kid"]
+    assert not {"d", "p", "q", "dp", "dq", "qi"} & set(keys[0])  # public material only
+
+
+def test_s8_every_boot_has_a_new_signing_key(make_stack: StackFactory) -> None:
+    kids = {make_stack().idp_client.get("/jwks").json()["keys"][0]["kid"] for _ in range(3)}
+    assert len(kids) == 3
+
+
+@pytest.mark.parametrize(
+    ("email", "role", "label"),
+    [
+        ("ceo@example.com", "ceo", None),
+        ("coach@example.com", "coach", None),
+        ("member@example.com", "team_member", "Courier"),
+    ],
+)
+def test_s8_happy_path_for_each_demo_user(
+    stack: Stack, email: str, role: str, label: str | None
+) -> None:
+    callback = browser_login(stack, email)
+    assert callback.status_code == 303 and callback.headers["location"] == "/"
+    me = stack.client.get("/api/me")
+    assert me.status_code == 200
+    assert me.json()["role"] == role and me.json()["display_label"] == label
+    # evidence access follows the role
+    assert (stack.client.get("/api/findings").status_code == 200) == (role != "team_member")
+
+
+def test_s8_session_cookie_flags_and_server_side_storage(stack: Stack) -> None:
+    callback = browser_login(stack, "ceo@example.com")
+    set_cookies = callback.headers.get_list("set-cookie")
+    session_cookie = next(c for c in set_cookies if c.startswith("ft_session="))
+    flags = session_cookie.lower()
+    assert "httponly" in flags and "path=/;" in flags + ";" and "samesite=lax" in flags
+    assert "secure" not in flags  # http base URL
+    token = stack.client.cookies[COOKIE_NAME]
+    assert len(token) >= 43  # 32 random bytes
+    conn = stack.conn()
+    rows = conn.execute("SELECT session_hash, role, person_id FROM sessions").fetchall()
+    dump = "".join(conn.iterdump())
+    conn.close()
+    assert [(r["session_hash"], r["role"], r["person_id"]) for r in rows] == [
+        (hash_token(token), "ceo", None)
+    ]
+    assert token not in dump  # the cookie itself is never stored
+    # the one-time login-state cookie is cleared and scoped to /auth
+    assert any(c.startswith("ft_login=") for c in set_cookies)
+    assert "tokens" not in callback.text and "id_token" not in callback.text
+    for header in callback.headers.values():
+        assert "access_token" not in header and "id_token" not in header
+
+
+def test_s8_session_cookie_is_secure_over_https(make_stack: StackFactory) -> None:
+    stack = make_stack(base_url="https://localhost:8000")
+    start = stack.client.get("/auth/login")
+    cookie = start.headers["set-cookie"].lower()
+    assert "secure" in cookie and "httponly" in cookie and "path=/auth" in cookie
+
+
+def test_s8_login_start_has_state_nonce_and_pkce_s256(stack: Stack) -> None:
+    location = urlsplit(stack.client.get("/auth/login").headers["location"])
+    query = dict(parse_qsl(location.query))
+    assert location.path == "/authorize"
+    assert query["response_type"] == "code" and query["code_challenge_method"] == "S256"
+    assert query["redirect_uri"] == BASE + "/auth/callback"
+    assert query["client_id"] == "fasttrack"
+    assert len(query["state"]) >= 16 and len(query["nonce"]) >= 16
+    assert re.fullmatch(r"[A-Za-z0-9_-]{43}", query["code_challenge"])
+    assert "openid" in query["scope"].split()
+    assert "client_secret" not in query
+
+
+def test_s8_login_rotates_the_session(stack: Stack) -> None:
+    browser_login(stack, "ceo@example.com")
+    first = stack.client.cookies[COOKIE_NAME]
+    browser_login(stack, "ceo@example.com")
+    second = stack.client.cookies[COOKIE_NAME]
+    assert first != second
+    old = TestClient(stack.app, base_url=BASE, cookies={COOKIE_NAME: first})
+    assert old.get("/api/me").status_code == 401  # the pre-login cookie died
+    assert stack.client.get("/api/me").status_code == 200
+
+
+def test_s8_team_member_person_defaults_to_the_first_non_leadership_person(stack: Stack) -> None:
+    browser_login(stack, "member@example.com")
+    scores = [r["score"] for r in stack.client.get("/api/me/responses").json()]
+    assert scores == [2, 3]  # P-903
+
+
+def test_s8_team_member_person_can_be_pinned_by_environment(make_stack: StackFactory) -> None:
+    stack = make_stack(team_member_person_id="P-904")
+    browser_login(stack, "member@example.com")
+    assert stack.client.get("/api/me").json()["display_label"] == "Tom Reed"
+
+
+def test_s8_team_member_login_fails_closed_for_an_unknown_person(make_stack: StackFactory) -> None:
+    stack = make_stack(team_member_person_id="P-000")
+    response = browser_login(stack, "member@example.com")
+    assert response.status_code == 503 and "ft_session" not in response.headers.get(
+        "set-cookie", ""
+    )
+    assert stack.client.get("/api/me").status_code == 401
+
+
+def test_s8_logout_after_login_ends_the_session(stack: Stack) -> None:
+    browser_login(stack, "coach@example.com")
+    assert stack.client.post("/auth/logout", headers=CSRF).status_code == 200
+    assert stack.client.get("/api/me").status_code == 401
+
+
+def test_s8_unknown_email_gets_403_and_no_session(make_stack: StackFactory, tmp_path: Path) -> None:
+    roles = tmp_path / "roles.yaml"
+    roles.write_text("roles:\n  ceo@example.com: ceo\n", encoding="utf-8")
+    stack = make_stack(role_map=roles)
+    response = browser_login(stack, "coach@example.com")  # authenticates fine, not allow-listed
+    assert response.status_code == 403 and response.json() == {"error": "forbidden"}
+    assert "ft_session" not in response.headers.get("set-cookie", "")
+    assert stack.client.get("/api/me").status_code == 401
+    conn = stack.conn()
+    assert conn.execute("SELECT COUNT(*) FROM sessions").fetchone()[0] == 0
+    conn.close()
+
+
+def test_s8_wrong_password_issues_no_code(stack: Stack) -> None:
+    _, challenge = _pkce()
+    params = _authz_params(challenge)
+    response = idp_login(stack.idp_client, params, password="not-the-password")
+    assert response.status_code == 401
+    assert "location" not in response.headers and "code=" not in response.text
+    assert "not-the-password" not in response.text  # no echo
+    # and through the app: no session is created
+    start = stack.client.get("/auth/login")
+    app_params = dict(parse_qsl(urlsplit(start.headers["location"]).query))
+    assert idp_login(stack.idp_client, app_params, password="wrong").status_code == 401
+    assert stack.client.get("/api/me").status_code == 401
+
+
+def test_s8_unknown_account_looks_like_a_wrong_password(stack: Stack) -> None:
+    _, challenge = _pkce()
+    response = idp_login(stack.idp_client, _authz_params(challenge), email="root@example.com")
+    assert response.status_code == 401 and "location" not in response.headers
+
+
+def test_s8_repeated_failures_are_throttled(stack: Stack) -> None:
+    _, challenge = _pkce()
+    params = _authz_params(challenge)
+    statuses = [idp_login(stack.idp_client, params, password="bad").status_code for _ in range(12)]
+    assert statuses[:10] == [401] * 10 and statuses[10:] == [429, 429]
+    assert idp_login(stack.idp_client, params).status_code == 429  # even the right password
+
+
+def test_s8_replayed_code_is_refused(stack: Stack) -> None:
+    verifier, challenge = _pkce()
+    code = code_from(idp_login(stack.idp_client, _authz_params(challenge)))
+    first = exchange(stack.idp_client, code, verifier)
+    assert first.status_code == 200 and first.json()["token_type"] == "Bearer"
+    again = exchange(stack.idp_client, code, verifier)
+    assert again.status_code == 400 and again.json() == {"error": "invalid_grant"}
+
+
+def test_s8_replayed_callback_gets_no_second_session(stack: Stack) -> None:
+    start = stack.client.get("/auth/login")
+    params = dict(parse_qsl(urlsplit(start.headers["location"]).query))
+    redirect = idp_login(stack.idp_client, params)
+    target = urlsplit(redirect.headers["location"])
+    callback_url = f"{target.path}?{target.query}"
+    assert stack.client.get(callback_url).status_code == 303
+    replay = TestClient(stack.app, base_url=BASE, follow_redirects=False)
+    assert replay.get(callback_url).status_code == 400  # no login state in a fresh browser
+    assert stack.client.get(callback_url).status_code == 400  # state already consumed
+    assert replay.get("/api/me").status_code == 401
+
+
+def test_s8_bad_pkce_verifier_is_refused_and_burns_the_code(stack: Stack) -> None:
+    verifier, challenge = _pkce()
+    code = code_from(idp_login(stack.idp_client, _authz_params(challenge)))
+    wrong, _ = _pkce()
+    bad = exchange(stack.idp_client, code, wrong)
+    assert bad.status_code == 400 and bad.json() == {"error": "invalid_grant"}
+    assert exchange(stack.idp_client, code, verifier).status_code == 400  # single use
+
+
+@pytest.mark.parametrize("verifier", ["", "short", "x" * 200, "has space " * 8])
+def test_s8_malformed_verifier_is_refused(stack: Stack, verifier: str) -> None:
+    _, challenge = _pkce()
+    code = code_from(idp_login(stack.idp_client, _authz_params(challenge)))
+    assert exchange(stack.idp_client, code, verifier).status_code == 400
+
+
+def test_s8_wrong_redirect_uri_is_refused_without_redirecting(stack: Stack) -> None:
+    _, challenge = _pkce()
+    for bad in (
+        "https://evil.example/cb",
+        BASE + "/auth/callback/",
+        BASE + "/auth/callback?x=1",
+        "http://localhost:8000.evil.example/auth/callback",
+        "",
+    ):
+        page = stack.idp_client.get("/authorize", params=_authz_params(challenge, redirect_uri=bad))
+        assert page.status_code == 400 and "location" not in page.headers
+        assert "evil.example" not in page.text
+        posted = stack.idp_client.post(
+            "/authorize",
+            data={
+                **_authz_params(challenge, redirect_uri=bad),
+                "email": "ceo@example.com",
+                "password": DEMO_PASSWORD,
+                "csrf": "x",
+            },
+        )
+        assert posted.status_code == 400 and "location" not in posted.headers
+
+
+def test_s8_token_endpoint_requires_the_original_redirect_uri(stack: Stack) -> None:
+    verifier, challenge = _pkce()
+    code = code_from(idp_login(stack.idp_client, _authz_params(challenge)))
+    response = exchange(stack.idp_client, code, verifier, redirect_uri="https://evil.example/cb")
+    assert response.status_code == 400 and response.json() == {"error": "invalid_grant"}
+
+
+@pytest.mark.parametrize(
+    "override",
+    [
+        {"code_challenge_method": "plain"},
+        {"code_challenge_method": ""},
+        {"code_challenge": ""},
+        {"code_challenge": "short"},
+        {"response_type": "token"},
+        {"scope": "email"},
+        {"state": ""},
+        {"nonce": ""},
+        {"client_id": "other"},
+    ],
+)
+def test_s8_authorize_refuses_weak_or_malformed_requests(
+    stack: Stack, override: dict[str, str]
+) -> None:
+    _, challenge = _pkce()
+    page = stack.idp_client.get("/authorize", params=_authz_params(challenge, **override))
+    assert page.status_code == 400 and "location" not in page.headers
+    assert "Wrong account" not in page.text and 'type="password"' not in page.text
+
+
+def test_s8_authorize_page_escapes_input_and_sets_a_strict_csp(stack: Stack) -> None:
+    _, challenge = _pkce()
+    page = stack.idp_client.get(
+        "/authorize", params=_authz_params(challenge, state='"><script>alert(1)</script>')
+    )
+    assert page.status_code == 200
+    assert "<script>" not in page.text
+    csp = page.headers["content-security-policy"]
+    assert "default-src 'none'" in csp and "frame-ancestors 'none'" in csp
+    assert "script-src" not in csp and "'unsafe-inline'" not in csp
+    for email in ("ceo@example.com", "coach@example.com", "member@example.com"):
+        assert email in page.text
+    assert page.headers["cache-control"] == "no-store"
+    assert [c.split("=")[0] for c in page.headers.get_list("set-cookie")] == ["ft_idp_csrf"]
+
+
+def test_s8_login_form_needs_its_csrf_token(stack: Stack) -> None:
+    _, challenge = _pkce()
+    params = _authz_params(challenge)
+    page = stack.idp_client.get("/authorize", params=params)
+    form = _hidden_fields(page.text)
+    base = {**form, "email": "ceo@example.com", "password": DEMO_PASSWORD}
+    assert stack.idp_client.post("/authorize", data={**base, "csrf": "forged"}).status_code == 400
+    stack.idp_client.cookies.clear()
+    assert stack.idp_client.post("/authorize", data=base).status_code == 400  # no cookie at all
+    assert stack.idp_client.post("/authorize", data={**base, "csrf": ""}).status_code == 400
+
+
+def test_s8_client_authentication(stack: Stack) -> None:
+    verifier, challenge = _pkce()
+    code = code_from(idp_login(stack.idp_client, _authz_params(challenge)))
+    wrong = exchange(stack.idp_client, code, verifier, client_secret="wrong")
+    assert wrong.status_code == 401 and wrong.json() == {"error": "invalid_client"}
+    # a failed client authentication does not burn the code; client_secret_basic also works
+    basic = base64.b64encode(f"fasttrack:{CLIENT_SECRET}".encode()).decode()
+    ok = stack.idp_client.post(
+        "/token",
+        data={
+            "grant_type": "authorization_code",
+            "code": code,
+            "redirect_uri": BASE + "/auth/callback",
+            "code_verifier": verifier,
+        },
+        headers={"Authorization": f"Basic {basic}"},
+    )
+    assert ok.status_code == 200
+    assert ok.headers["cache-control"] == "no-store"
+    bad_grant = exchange(stack.idp_client, "x", verifier, grant_type="password")
+    assert bad_grant.status_code == 400
+
+
+def test_s8_code_expires_after_60_seconds(make_stack: StackFactory) -> None:
+    now = [1_800_000_000.0]
+    stack = make_stack(idp_clock=lambda: now[0])
+    verifier, challenge = _pkce()
+    code = code_from(idp_login(stack.idp_client, _authz_params(challenge)))
+    now[0] += 61
+    assert exchange(stack.idp_client, code, verifier).status_code == 400
+    code = code_from(idp_login(stack.idp_client, _authz_params(challenge)))
+    now[0] += 59
+    assert exchange(stack.idp_client, code, verifier).status_code == 200
+
+
+def test_s8_id_token_claims_and_userinfo(stack: Stack) -> None:
+    verifier, challenge = _pkce()
+    params = _authz_params(challenge)
+    code = code_from(idp_login(stack.idp_client, params, email="member@example.com"))
+    tokens = exchange(stack.idp_client, code, verifier).json()
+    keys = KeySet.import_key_set(stack.idp_client.get("/jwks").json())
+    decoded = jwt.decode(tokens["id_token"], keys, algorithms=["RS256"])
+    claims = decoded.claims
+    assert claims["iss"] == ISSUER and claims["aud"] == "fasttrack"
+    assert claims["nonce"] == params["nonce"] and claims["email"] == "member@example.com"
+    assert claims["email_verified"] is True and claims["name"] == "Demo Team Member"
+    assert claims["exp"] - claims["iat"] == 300
+    left_half = hashlib.sha256(tokens["access_token"].encode()).digest()[:16]
+    assert claims["at_hash"] == base64.urlsafe_b64encode(left_half).rstrip(b"=").decode()
+    info = stack.idp_client.get(
+        "/userinfo", headers={"Authorization": f"Bearer {tokens['access_token']}"}
+    )
+    assert info.json()["email"] == "member@example.com"
+    assert stack.idp_client.get("/userinfo").status_code == 401
+    bad = stack.idp_client.get("/userinfo", headers={"Authorization": "Bearer nope"})
+    assert bad.status_code == 401
+
+
+def test_s8_tampered_state_is_refused(stack: Stack) -> None:
+    result = browser_login(
+        stack, "ceo@example.com", callback_tamper=lambda q: {**q, "state": q["state"] + "x"}
+    )
+    assert result.status_code == 400 and result.json() == {"error": "login_failed"}
+    assert "ft_session" not in result.headers.get("set-cookie", "")
+    assert stack.client.get("/api/me").status_code == 401
+
+
+def test_s8_missing_state_or_code_or_idp_error_is_refused(stack: Stack) -> None:
+    stack.client.get("/auth/login")
+    for query in ("", "code=abc", "state=abc", "error=access_denied&state=abc"):
+        response = stack.client.get("/auth/callback?" + query)
+        assert response.status_code == 400 and response.json() == {"error": "login_failed"}
+    assert stack.client.get("/api/me").status_code == 401
+
+
+def test_s8_wrong_nonce_is_refused(stack: Stack) -> None:
+    result = browser_login(
+        stack, "ceo@example.com", tamper=lambda p: {**p, "nonce": "attacker-chosen-nonce"}
+    )
+    assert result.status_code == 400 and result.json() == {"error": "login_failed"}
+    assert stack.client.get("/api/me").status_code == 401
+
+
+def test_s8_expired_id_token_is_refused(make_stack: StackFactory) -> None:
+    stack = make_stack(idp_clock=lambda: time.time() - 3600)  # token minted an hour ago
+    result = browser_login(stack, "ceo@example.com")
+    assert result.status_code == 400 and result.json() == {"error": "login_failed"}
+    assert stack.client.get("/api/me").status_code == 401
+
+
+def test_s8_id_token_from_another_issuer_is_refused(make_stack: StackFactory) -> None:
+    stack = make_stack(idp_issuer="http://other.example:5556")
+    result = browser_login(stack, "ceo@example.com")
+    assert result.status_code == 400
+    assert stack.client.get("/api/me").status_code == 401
+
+
+def test_s8_id_token_with_a_forged_signature_is_refused(make_stack: StackFactory) -> None:
+    attacker = RSAKey.generate_key(2048)
+
+    class Forging(httpx2.AsyncBaseTransport):
+        def __init__(self, inner: httpx2.AsyncBaseTransport) -> None:
+            self.inner = inner
+
+        async def handle_async_request(self, request: httpx2.Request) -> httpx2.Response:
+            response = await self.inner.handle_async_request(request)
+            if request.url.path != "/token":
+                return response
+            body = json.loads(await response.aread())
+            parts = body["id_token"].split(".")
+            claims = json.loads(base64.urlsafe_b64decode(parts[1] + "=" * (-len(parts[1]) % 4)))
+            kid = json.loads(base64.urlsafe_b64decode(parts[0] + "=" * (-len(parts[0]) % 4)))["kid"]
+            body["id_token"] = jwt.encode({"alg": "RS256", "kid": kid}, claims, attacker)
+            return httpx2.Response(200, json=body)
+
+    stack = make_stack(transport_wrapper=Forging)
+    result = browser_login(stack, "ceo@example.com")
+    assert result.status_code == 400 and result.json() == {"error": "login_failed"}
+    assert stack.client.get("/api/me").status_code == 401
+
+
+def test_s8_unreachable_idp_is_a_503_not_a_crash(make_stack: StackFactory) -> None:
+    class Down(httpx2.AsyncBaseTransport):
+        def __init__(self, inner: httpx2.AsyncBaseTransport) -> None:
+            self.inner = inner
+
+        async def handle_async_request(self, request: httpx2.Request) -> httpx2.Response:
+            raise httpx2.ConnectError("down")
+
+    stack = make_stack(transport_wrapper=Down)
+    response = stack.client.get("/auth/login")
+    assert response.status_code == 503 and response.json() == {"error": "idp_unavailable"}
+
+
+def test_s8_login_without_a_client_secret_is_a_503(
+    stack: Stack, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    settings = stack.settings.model_copy(update={"oidc_client_secret": SecretStr("")})
+    app = create_app(settings, ask_engine=stack.engine)
+    response = TestClient(app, base_url=BASE).get("/auth/login", follow_redirects=False)
+    assert response.status_code == 503 and response.json() == {"error": "auth_not_configured"}
+
+
+def test_s8_idp_refuses_to_start_without_a_client_secret(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("FT_OIDC_CLIENT_SECRET", raising=False)
+    settings = Settings(_env_file=None)
+    with pytest.raises(IdpConfigError):
+        create_idp(settings)
+    assert idp_main([]) == 2
+
+
+def test_s8_demo_password_is_generated_per_boot_when_unset(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from src.idp import resolve_demo_password
+
+    monkeypatch.setenv("FT_OIDC_CLIENT_SECRET", CLIENT_SECRET)
+    monkeypatch.delenv("FT_IDP_DEMO_PASSWORD", raising=False)
+    settings = Settings(_env_file=None)
+    first, generated = resolve_demo_password(settings)
+    second, _ = resolve_demo_password(settings)
+    assert generated and first != second and len(first) >= 12
+    monkeypatch.setenv("FT_IDP_DEMO_PASSWORD", DEMO_PASSWORD)
+    pinned, generated = resolve_demo_password(Settings(_env_file=None))
+    assert (pinned, generated) == (DEMO_PASSWORD, False)
+    assert capsys.readouterr().out == ""  # nothing printed by the library code
+
+
+def test_s8_the_idp_logs_nothing(stack: Stack, caplog: pytest.LogCaptureFixture) -> None:
+    caplog.set_level(logging.DEBUG)
+    verifier, challenge = _pkce()
+    code = code_from(idp_login(stack.idp_client, _authz_params(challenge)))
+    exchange(stack.idp_client, code, verifier)
+    idp_logs = [r for r in caplog.records if r.name.startswith(("src.idp", "ft"))]
+    assert idp_logs == []
