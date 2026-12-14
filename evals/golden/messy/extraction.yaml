@@ -1,0 +1,320 @@
+schema_version: 1
+pack: messy
+items:
+- id: X01
+  kind: policy
+  owner_status: named
+  trap: null
+  status: draft
+  evidence:
+  - path: meetings/2026-01-05-leadership-weekly.txt
+    locator: line:5
+    span_id: s_23e20e6ccc7a3e70dae6
+    text_sha256: 8c9191f2f796ecc0d15154679c71e9129cb730e56cdb587a089844a8c41a810b
+- id: X02
+  kind: commitment
+  owner_status: named
+  trap: null
+  status: draft
+  evidence:
+  - path: meetings/2026-01-05-leadership-weekly.txt
+    locator: line:6
+    span_id: s_5b519c9953a4ec84dce8
+    text_sha256: 1b2c122c4f8d92b5cc5466fb152bf4a036a59edffc06ad3960109effb5c5dcfe
+- id: X03
+  kind: policy
+  owner_status: named
+  trap: null
+  status: draft
+  evidence:
+  - path: meetings/2026-01-05-leadership-weekly.txt
+    locator: line:7
+    span_id: s_0aac4461332a1cc1146c
+    text_sha256: fc326e380fa52ae53b24c0fa25c3da557215d129b10750836a6cca10debe442b
+- id: X04
+  kind: commitment
+  owner_status: named
+  trap: specific_hiring
+  status: draft
+  evidence:
+  - path: meetings/2026-01-05-leadership-weekly.txt
+    locator: line:8
+    span_id: s_e4a55e944e35703ec06a
+    text_sha256: bc5203c251e7592e7152b2ff1993c9edb555ef9d37ec82da0673a230082d5691
+  - path: meetings/2026-01-05-leadership-weekly.txt
+    locator: line:9
+    span_id: s_c3ef3731ec30052442e7
+    text_sha256: 236536d93174925bff674d0f2b006517ea4952848a4e6703e445923b5af6526d
+- id: X05
+  kind: commitment
+  owner_status: named
+  trap: null
+  status: draft
+  evidence:
+  - path: meetings/2026-01-05-leadership-weekly.txt
+    locator: line:10
+    span_id: s_4d6bd3553f0b6472ab07
+    text_sha256: ce8097b844b4a36c5a1125b8e3386eb664170ae4c5e3eacc177cfb17c8b1b5c9
+- id: X06
+  kind: commitment
+  owner_status: named
+  trap: continuation_line
+  status: draft
+  evidence:
+  - path: meetings/2026-01-05-leadership-weekly.txt
+    locator: line:11
+    span_id: s_1b824f093340d69e622e
+    text_sha256: 259269cb66d394daf4968a30d13c130c27a8e67b15469b40a81c75e02fd30987
+  - path: meetings/2026-01-05-leadership-weekly.txt
+    locator: line:13
+    span_id: s_8cc9fb8b3618de118301
+    text_sha256: 501d3f56ee24894dba6808a1b62e72a0951185a135193e7715d95518d1514247
+- id: X07
+  kind: commitment
+  owner_status: named
+  trap: null
+  status: draft
+  evidence:
+  - path: meetings/2026-01-05-leadership-weekly.txt
+    locator: line:14
+    span_id: s_9099f2c3d013e8cae109
+    text_sha256: ae019c6fd086f291ecabcf5e091f08ef9a489b5ba6b7bb47af8ed393c4a359e5
+- id: X08
+  kind: commitment
+  owner_status: unowned
+  trap: someone_needs_to
+  status: draft
+  evidence:
+  - path: meetings/2026-01-05-leadership-weekly.txt
+    locator: line:15
+    span_id: s_dcd7d1041927a4d69471
+    text_sha256: 0a43ee3613b52d49b3e7c7465c2b8bf799b9a5eac6a9474797365dc89a49e20e
+- id: X09
+  kind: commitment
+  owner_status: named
+  trap: null
+  status: draft
+  evidence:
+  - path: meetings/2026-02-02-operations-review.txt
+    locator: line:6
+    span_id: s_724f25cfaafe4f5874b5
+    text_sha256: 629692cfb76c2aca957649bebb01fbe7f52337a86a8f7f6830b597b3c6c104aa
+- id: X10
+  kind: policy
+  owner_status: named
+  trap: null
+  status: draft
+  evidence:
+  - path: meetings/2026-02-02-operations-review.txt
+    locator: line:8
+    span_id: s_81e4d099f1543e04fa94
+    text_sha256: 656f0cd152939c16299ac17148a2d7463d1af9d6a1d22facea282b6dfcb2f869
+- id: X11
+  kind: commitment
+  owner_status: named
+  trap: null
+  status: draft
+  evidence:
+  - path: meetings/2026-02-02-operations-review.txt
+    locator: line:9
+    span_id: s_2f20bd9700fa6094dcfb
+    text_sha256: 3645adb652f14536db0056181a30bd4079787a3017d85274435b50d2f3716af6
+- id: X12
+  kind: deferral
+  owner_status: named
+  trap: parked_item
+  status: draft
+  evidence:
+  - path: meetings/2026-02-02-operations-review.txt
+    locator: line:11
+    span_id: s_e6f5956c343ddcbeb117
+    text_sha256: 1e21f98a3a58d0b45e4d0984ec21e6ece764165c0edd3d94fbcea4813aed067a
+- id: X13
+  kind: decision
+  owner_status: reassigned
+  trap: owner_changed
+  status: draft
+  evidence:
+  - path: meetings/2026-02-02-operations-review.txt
+    locator: line:12
+    span_id: s_a6d0d4d8289cf59c56e4
+    text_sha256: 5f7a4465ebd0c92f3de7c5335e0dfdc306c7f27604c3d92995603a171d81af7d
+- id: X14
+  kind: deferral
+  owner_status: named
+  trap: contradicts_earlier_date
+  status: draft
+  evidence:
+  - path: meetings/2026-03-02-leadership-weekly.txt
+    locator: line:6
+    span_id: s_788ea5913643ae3dac0b
+    text_sha256: 11931646b579f29e0b7e9169429e6d42c7a925729c18833b9f51f9c84dec8492
+- id: X15
+  kind: commitment
+  owner_status: named
+  trap: null
+  status: draft
+  evidence:
+  - path: meetings/2026-03-02-leadership-weekly.txt
+    locator: line:8
+    span_id: s_d975ecf7b94a92879247
+    text_sha256: 395449f68284c2b8f53e85731238758218e89818386ca1f3d881fb33b1a24f1a
+- id: X16
+  kind: deferral
+  owner_status: ambiguous
+  trap: revisit_soon_no_date
+  status: draft
+  evidence:
+  - path: meetings/2026-03-02-leadership-weekly.txt
+    locator: line:10
+    span_id: s_68a8f61bf32f9a9362ce
+    text_sha256: bf79edab85a7141a8ac86dca3811698e9b5581b4ab88ce6a9f60d48495a3a1b0
+- id: X17
+  kind: commitment
+  owner_status: named
+  trap: null
+  status: draft
+  evidence:
+  - path: docs/q1_plan.md
+    locator: line:5
+    span_id: s_431b2d74d370bfa44fc5
+    text_sha256: 86668b7e4d9dde5a029187eb8a391f49a3693b34a48f00943ca862ea3db56b67
+- id: X18
+  kind: commitment
+  owner_status: named
+  trap: null
+  status: draft
+  evidence:
+  - path: docs/q1_plan.md
+    locator: line:6
+    span_id: s_1f2a2d73041d63f8df4a
+    text_sha256: b19cbe5e86ce09193eaf0aa58f057ef80fa823d74b001ceefa2a8330f9653ab7
+- id: X19
+  kind: commitment
+  owner_status: named
+  trap: null
+  status: draft
+  evidence:
+  - path: docs/q1_plan.md
+    locator: line:7
+    span_id: s_374619ae7a4c0b3f02e7
+    text_sha256: 515372f26dc043faeeb931441a420e58882ca64f878e3ff054aa2eb02ccb7295
+- id: X20
+  kind: commitment
+  owner_status: named
+  trap: null
+  status: draft
+  evidence:
+  - path: docs/q1_plan.md
+    locator: line:8
+    span_id: s_e9fe7d8bf581d8d85d0a
+    text_sha256: dc6014f9659719635fe5bf83d57cd4b036610a7f863e2fd7f92a88cf1f7b6533
+- id: X21
+  kind: target
+  owner_status: null
+  trap: null
+  status: draft
+  evidence:
+  - path: docs/q1_plan.md
+    locator: line:10
+    span_id: s_c9332ddeb9eac1a2885e
+    text_sha256: 9479ad249e9879634a911b6d5add2f76b593e01b1392964dee6f02088e909cef
+- id: X22
+  kind: target
+  owner_status: null
+  trap: null
+  status: draft
+  evidence:
+  - path: docs/strategy.md
+    locator: line:7
+    span_id: s_f808aa7eb9acfd7313c6
+    text_sha256: fee026f9d1764765a404bdb1f61ab34455871cf5783bb75b06622098421dd558
+- id: X23
+  kind: strategy
+  owner_status: null
+  trap: null
+  status: draft
+  evidence:
+  - path: docs/strategy.md
+    locator: line:8
+    span_id: s_099c7ad8b9a9d435301a
+    text_sha256: 3e1c8951bce5028e52ac0068f9a6cbb785261d79c6e4b53e71158ca10869c83e
+- id: X24
+  kind: strategy
+  owner_status: null
+  trap: null
+  status: draft
+  evidence:
+  - path: docs/strategy.md
+    locator: line:9
+    span_id: s_ed31993edd1a8d942ba6
+    text_sha256: 9eaf126639fdf5d700468395235ba3c7de29f9b994ab7eea5b650135186ed169
+- id: X25
+  kind: strategy
+  owner_status: null
+  trap: null
+  status: draft
+  evidence:
+  - path: docs/strategy.md
+    locator: line:10
+    span_id: s_c853c575e3fcbb1c29bf
+    text_sha256: a7fc7dec8a90202a37e66df4f94f724fad8916641e1825e235aa506ab3d22084
+- id: X26
+  kind: strategy
+  owner_status: null
+  trap: null
+  status: draft
+  evidence:
+  - path: company.json
+    locator: json:/strategy/0
+    span_id: s_86f80ce32e61d015c6a2
+    text_sha256: befd2fadce9207a93ca528fb8a535e54f9ec8d342fd4b6f35db6ad789719a307
+- id: X27
+  kind: strategy
+  owner_status: null
+  trap: null
+  status: draft
+  evidence:
+  - path: company.json
+    locator: json:/strategy/1
+    span_id: s_61ba4732a5e726eda4ed
+    text_sha256: 229e47a64e7a71a7a02d73c5e59fc339621f6ecf30bfd93e7cf301aea42656ad
+- id: X28
+  kind: strategy
+  owner_status: null
+  trap: null
+  status: draft
+  evidence:
+  - path: company.json
+    locator: json:/strategy/2
+    span_id: s_3038bdcd8d7db366423d
+    text_sha256: 093da7a24921ee2cff880f92902b1fea8e416c578593c3881e4b992465b32f6e
+- id: X29
+  kind: strategy
+  owner_status: null
+  trap: null
+  status: draft
+  evidence:
+  - path: company.json
+    locator: json:/strategy/3
+    span_id: s_dfb6fd900946bd8a05d5
+    text_sha256: 25ce5ab35956b4e0811c94ee18b12e24662eba8c91014e5d7ed24736766d09b3
+- id: X30
+  kind: strategy
+  owner_status: null
+  trap: null
+  status: draft
+  evidence:
+  - path: company.json
+    locator: json:/strategy/4
+    span_id: s_b0477adfd4f84061cb57
+    text_sha256: e09d3b19670260eb097d6071a20935c47cf2f8a301552e69c11bb860e71f106a
+negatives:
+- path: meetings/2026-01-05-leadership-weekly.txt
+  locator: line:16
+  span_id: s_ca41ac453b05bed51369
+  text_sha256: 49721faa8421febb20dcbfb1501817c14af322c3323990fead880c2c9b360363
+- path: meetings/2026-01-05-leadership-weekly.txt
+  locator: line:17
+  span_id: s_f4479c5387156ae278d3
+  text_sha256: ea141c396ef1ae0efb1e97c2670d415f385f570b5498f33edb7ceef98956f776

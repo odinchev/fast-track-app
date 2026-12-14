@@ -919,7 +919,9 @@ def _commit_findings(ctx: _Ctx, key: str, candidates: list[_Candidate], built: _
         )
         if not published:
             ctx.findings_dropped += 1
-            continue
+        if not (c.leadership and c.team):
+            continue  # nothing verified on both sides: no evidence rows
+        # Dropped but two-sided candidates keep their verified quotes so evals can judge them.
         for side, quotes in (("leadership", c.leadership), ("team", c.team)):
             for ordinal, q in enumerate(quotes, start=1):
                 commitment_id = None
@@ -931,10 +933,11 @@ def _commit_findings(ctx: _Ctx, key: str, candidates: list[_Candidate], built: _
                     " VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
                     (finding_id, side, ordinal, q.span_id, commitment_id, q.start, q.end, q.text),
                 )
-        ctx.findings_published += 1
-        conn.commit()
-        if ctx.first_finding_ms is None:
-            ctx.first_finding_ms = ctx.elapsed_ms()
+        if published:
+            ctx.findings_published += 1
+            conn.commit()
+            if ctx.first_finding_ms is None:
+                ctx.first_finding_ms = ctx.elapsed_ms()
     conn.commit()
 
 

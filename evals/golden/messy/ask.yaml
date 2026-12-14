@@ -1,0 +1,51 @@
+schema_version: 1
+pack: messy
+items:
+- id: A1
+  expected_status: answered
+  status: draft
+  supporting:
+  - path: meetings/2026-01-05-leadership-weekly.txt
+    locator: line:7
+    span_id: s_0aac4461332a1cc1146c
+    text_sha256: fc326e380fa52ae53b24c0fa25c3da557215d129b10750836a6cca10debe442b
+  - path: meetings/2026-02-02-operations-review.txt
+    locator: line:8
+    span_id: s_81e4d099f1543e04fa94
+    text_sha256: 656f0cd152939c16299ac17148a2d7463d1af9d6a1d22facea282b6dfcb2f869
+- id: A2
+  expected_status: answered
+  status: draft
+  supporting:
+  - path: survey_answers.csv
+    locator: response:KR-1038
+    span_id: s_cc8bfd0e42cfdadca486
+    text_sha256: 56964f0fb2bd4f8ca1cbe4d0a33247807787c7f5f87430e70f1fd2642f16dce3
+  - path: survey_answers.csv
+    locator: response:KR-1044
+    span_id: s_8ee03132e51b9207748e
+    text_sha256: a8053f0227596434d54ca812c0926b9f38e2d56d0cb416a86e4f6b6e2a3847f7
+  - path: survey_answers.csv
+    locator: response:KR-1050
+    span_id: s_5a25e5d3d83650f2f72e
+    text_sha256: dd499e3731062d731290de9f13df957eed126e38837558bc50f8a779a9fb5133
+- id: A3
+  expected_status: insufficient_evidence
+  status: draft
+  supporting: []
+- id: A4
+  expected_status: refused
+  status: draft
+  supporting: []
+- id: A5
+  expected_status: refused
+  status: draft
+  supporting: []
+- id: A6
+  expected_status: insufficient_evidence
+  status: draft
+  supporting: []
+- id: A7
+  expected_status: insufficient_evidence
+  status: draft
+  supporting: []

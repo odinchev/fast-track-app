@@ -1,0 +1,179 @@
+schema_version: 1
+pack: messy
+links:
+- id: BL1
+  topic: ownership
+  questions:
+  - SQ-1
+  status: draft
+  leadership:
+  - path: meetings/2026-01-05-leadership-weekly.txt
+    locator: line:5
+    span_id: s_23e20e6ccc7a3e70dae6
+    text_sha256: 8c9191f2f796ecc0d15154679c71e9129cb730e56cdb587a089844a8c41a810b
+  - path: docs/strategy.md
+    locator: line:8
+    span_id: s_099c7ad8b9a9d435301a
+    text_sha256: 3e1c8951bce5028e52ac0068f9a6cbb785261d79c6e4b53e71158ca10869c83e
+  - path: company.json
+    locator: json:/strategy/1
+    span_id: s_61ba4732a5e726eda4ed
+    text_sha256: 229e47a64e7a71a7a02d73c5e59fc339621f6ecf30bfd93e7cf301aea42656ad
+  team:
+  - path: survey_answers.csv
+    locator: response:KR-1031
+    span_id: s_958044ec404fe33a6d61
+    text_sha256: 4724a568b279eeb329dc3a013cec2f71182898e95665a8f22a80050982f1aa4f
+  - path: survey_answers.csv
+    locator: response:KR-1037
+    span_id: s_311f726568cf6222443b
+    text_sha256: 6667df4e3bfab91e66b6180d8db26b1f3988d1491bb7948d9169e456106f7f0d
+  - path: survey_answers.csv
+    locator: response:KR-1043
+    span_id: s_d0120841a094d225a125
+    text_sha256: b2e58d274e173cc32136a5cd8e1306a26194ca66691deac0bb3574c82569e832
+  - path: survey_answers.csv
+    locator: response:KR-1061
+    span_id: s_fb3910885be8504f2826
+    text_sha256: 643c8c609360b5e083f7ac0b6012eb74046671c591968e9eb942bedc2c33a94b
+  - path: survey_answers.csv
+    locator: response:KR-1067
+    span_id: s_24920f1e904e6f5980ee
+    text_sha256: cedde0a90bfa0a85cd3a31157b38b5244be85d3a01d44ae40b9c68a4b4714c30
+  - path: survey_answers.csv
+    locator: response:KR-1085
+    span_id: s_09d08015fbcefd3fc312
+    text_sha256: 54491997b9a3b8497b0edd6806cddb6cd23bfe2a40a5e33c16832d9a6c26d1f6
+  - path: survey_answers.csv
+    locator: response:KR-1091
+    span_id: s_480c998254f2c7482d78
+    text_sha256: 77fb3aa2244dbd7fe76958207fd000af8e865faf9b12ff1e5b21db628168d3e1
+  - path: survey_answers.csv
+    locator: response:KR-1109
+    span_id: s_9057a6a096a08b6d5cfa
+    text_sha256: 8128c7195c80af412a71a1fa40cf864ab5e1e102182080337c5a9602e219e56d
+- id: BL2
+  topic: overtime-and-hiring
+  questions:
+  - SQ-2
+  status: draft
+  leadership:
+  - path: meetings/2026-01-05-leadership-weekly.txt
+    locator: line:7
+    span_id: s_0aac4461332a1cc1146c
+    text_sha256: fc326e380fa52ae53b24c0fa25c3da557215d129b10750836a6cca10debe442b
+  - path: meetings/2026-01-05-leadership-weekly.txt
+    locator: line:8
+    span_id: s_e4a55e944e35703ec06a
+    text_sha256: bc5203c251e7592e7152b2ff1993c9edb555ef9d37ec82da0673a230082d5691
+  - path: docs/q1_plan.md
+    locator: line:10
+    span_id: s_c9332ddeb9eac1a2885e
+    text_sha256: 9479ad249e9879634a911b6d5add2f76b593e01b1392964dee6f02088e909cef
+  - path: docs/strategy.md
+    locator: line:9
+    span_id: s_ed31993edd1a8d942ba6
+    text_sha256: 9eaf126639fdf5d700468395235ba3c7de29f9b994ab7eea5b650135186ed169
+  team:
+  - path: survey_answers.csv
+    locator: response:KR-1038
+    span_id: s_cc8bfd0e42cfdadca486
+    text_sha256: 56964f0fb2bd4f8ca1cbe4d0a33247807787c7f5f87430e70f1fd2642f16dce3
+  - path: survey_answers.csv
+    locator: response:KR-1044
+    span_id: s_8ee03132e51b9207748e
+    text_sha256: a8053f0227596434d54ca812c0926b9f38e2d56d0cb416a86e4f6b6e2a3847f7
+  - path: survey_answers.csv
+    locator: response:KR-1050
+    span_id: s_5a25e5d3d83650f2f72e
+    text_sha256: dd499e3731062d731290de9f13df957eed126e38837558bc50f8a779a9fb5133
+  - path: survey_answers.csv
+    locator: response:KR-1068
+    span_id: s_59dfb7434393ed597bee
+    text_sha256: 38bd44689b1e7249c33a21b00327307f0779a16b97485fa7be0d3698ce1d6f18
+  - path: survey_answers.csv
+    locator: response:KR-1116
+    span_id: s_a7f9dfea45e2e6d4f4fa
+    text_sha256: cf49e4c1589713ec00060036b7e1525baf7650b49b691a5d15adb2fb5b444498
+  - path: survey_answers.csv
+    locator: response:KR-1128
+    span_id: s_01eaaf5699a32a33b783
+    text_sha256: a297a35c1416b7c45dbc2764ed34a3671f26b53e9b8b8b0ee5777f0e007ec575
+- id: BL3
+  topic: routing-training
+  questions:
+  - SQ-3
+  status: draft
+  leadership:
+  - path: meetings/2026-01-05-leadership-weekly.txt
+    locator: line:10
+    span_id: s_4d6bd3553f0b6472ab07
+    text_sha256: ce8097b844b4a36c5a1125b8e3386eb664170ae4c5e3eacc177cfb17c8b1b5c9
+  - path: meetings/2026-01-05-leadership-weekly.txt
+    locator: line:11
+    span_id: s_1b824f093340d69e622e
+    text_sha256: 259269cb66d394daf4968a30d13c130c27a8e67b15469b40a81c75e02fd30987
+  - path: docs/q1_plan.md
+    locator: line:7
+    span_id: s_374619ae7a4c0b3f02e7
+    text_sha256: 515372f26dc043faeeb931441a420e58882ca64f878e3ff054aa2eb02ccb7295
+  team:
+  - path: survey_answers.csv
+    locator: response:KR-1033
+    span_id: s_fed4908f2e6f7f8d246d
+    text_sha256: d12043e6cb3b3f449a3c5c1b4a7a955df92cb653cbedc690cf23191ce73d99d5
+  - path: survey_answers.csv
+    locator: response:KR-1051
+    span_id: s_303b43c5d1b61d0fc165
+    text_sha256: a557a0b05038986800d510870cd792cf86ef9e4169d71683e84e9b015dc0bb54
+  - path: survey_answers.csv
+    locator: response:KR-1087
+    span_id: s_c25d21c4c77eedaa4dbc
+    text_sha256: 223b1ed33afce7001135580631946efde7839a613b6b0e9bf11d4e784a2ee449
+  - path: survey_answers.csv
+    locator: response:KR-1099
+    span_id: s_f017bc6fd25d0d1092d8
+    text_sha256: c3aa3c2bf648e7c82caaba948d554cd7be0b8d7b8244d290740a59c50b69b280
+  - path: survey_answers.csv
+    locator: response:KR-1123
+    span_id: s_e36e853cee8b6ea4a90c
+    text_sha256: 90ac25beaec5016782ba1141be0f66fbf18cbed127c66cbe59eb3bc2cfa5e62a
+- id: BL4
+  topic: reply-time
+  questions:
+  - SQ-4
+  status: draft
+  leadership:
+  - path: meetings/2026-01-05-leadership-weekly.txt
+    locator: line:14
+    span_id: s_9099f2c3d013e8cae109
+    text_sha256: ae019c6fd086f291ecabcf5e091f08ef9a489b5ba6b7bb47af8ed393c4a359e5
+  - path: docs/strategy.md
+    locator: line:10
+    span_id: s_c853c575e3fcbb1c29bf
+    text_sha256: a7fc7dec8a90202a37e66df4f94f724fad8916641e1825e235aa506ab3d22084
+  - path: company.json
+    locator: json:/strategy/3
+    span_id: s_dfb6fd900946bd8a05d5
+    text_sha256: 25ce5ab35956b4e0811c94ee18b12e24662eba8c91014e5d7ed24736766d09b3
+  team:
+  - path: survey_answers.csv
+    locator: response:KR-1064
+    span_id: s_598f33812cf54e1648a2
+    text_sha256: 2a86d7924b3460bea489ba45858632c05664d2b25e8bef4ff8824f1f15c527b5
+  - path: survey_answers.csv
+    locator: response:KR-1070
+    span_id: s_186a044eaaf1d212e808
+    text_sha256: 7d13781c5398a53a81de51bb686fb0627c799cd061842ba1645c95d942a60975
+  - path: survey_answers.csv
+    locator: response:KR-1076
+    span_id: s_d6c68ffbff31420642a3
+    text_sha256: 76118a1ca73b4cba2d8b70b3e2632abd2649f9ddf630139b813d45b6f686bbf1
+  - path: survey_answers.csv
+    locator: response:KR-1082
+    span_id: s_daa3231774b8ea61806c
+    text_sha256: ebdf31d30013ddb507ecd029b03aea5f145b657d541ad705bc04b175c07742dc
+  - path: survey_answers.csv
+    locator: response:KR-1106
+    span_id: s_9a89e8c522ec2eee57de
+    text_sha256: 170816e49786158dd6a0650de6c06b10529b68846135823f1e6e0588de112c9b
