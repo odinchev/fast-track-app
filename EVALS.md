@@ -46,13 +46,14 @@ Each run used the full pipeline (ingest, derive, 7 Ask questions) with Haiku 5.5
 | 4 | owner rule (D-70 amendment) | 0.93 | 0.87 | 1.00 | 0 | 1.00 | 5 | $0.145 | **pass** |
 | 5 | security fixes, no quality change | 0.91 | 0.87 | 1.00 | 0 | 0.75 | 6 | $0.141 | fail |
 | 6 | fifth link added to the labels | 0.85 | 0.92 | 1.00 | 0 | 0.80 | 6 | $0.121 | **pass** |
+| 7 | CI live gate on `feat/integration` (same AI code as run 6) | 0.90 | 0.93 | 1.00 | 0 | 1.00 | n/a | $0.109 | **pass** |
 
 Verbatim rate was 1.0 and no quote was rejected in every run. Per-call latency was about 1.6–2.3
 s at p50 and 9–16 s at p95.
 
 **Run-to-run spread is real.** Runs 4 and 5 used the same prompts. Topic recall@5 went from 1.0
 to 0.75 because the model published one more genuine finding, which pushed an intended link to
-rank 6. Run 6 passed at exactly 0.80. Owner accuracy sits just above its floor. One passing run
+rank 6. Run 6 passed at exactly 0.80 and run 7 at 1.0. Owner accuracy ranged from 0.60 to 0.93 across the prompt changes and still sits close to its floor. One passing run
 is not a stable pass: these two metrics need more labelled data or a few repeated runs before
 the thresholds mean much.
 
