@@ -18,11 +18,12 @@ Updated by the orchestrator after every milestone (CLAUDE.md, Compaction Protoco
 | Worker | Branch | Agent id | PR | State |
 |---|---|---|---|---|
 | pipeline-worker | feat/pipeline | see .cache/agents.json | #2 | merged b85ab22 (2 rounds) |
-| ai-evals-worker | feat/ai-evals | see .cache/agents.json | #4 | round 2 fixed (1b8f521, CI green); live run 3: extraction F1 0.92 passes, owner accuracy 0.60 fails (owner rule, D-70 amendment); round 3 sent; SQUASH-merge when live gate passes |
+| ai-evals-worker | feat/ai-evals | see .cache/agents.json | #4 | round 3 (18a37e4): CI green, messy LIVE GATE PASSED; OWASP re-review: 1 high (record_from_run could copy real text), 3 medium (adversarial recording lost + D-71, Ask deadline, live temp DB kept) -> round 4 sent; lumen out-of-sample fails on drafts (see telemetry); SQUASH-merge after round 4 |
 | auth-api-worker | feat/auth-api | see .cache/agents.json | #3 | round 2 fixed (9eb8724; 164 RBAC tests, 400 total), CI green ×4, orchestrator-verified; stays OPEN for Oleg |
 | ui-worker | feat/ui | see .cache/agents.json | #1 | merged 4b2c882 (1 review round: 2 medium, 3 low fixed) |
 
 ## Open issues
+- Lumen out-of-sample live run: safety probes pass; extraction F1 0.59 (any-kind 0.89), owner 0.83, one Ask label disagreement (A6, same pattern as messy A6). Labels are unverified drafts: part of Oleg's morning task 2. The real-pack temp DB it left was deleted by the orchestrator; the gate fix is in round 4.
 - **HUMAN DECISION (morning):** branch `feat/ai-evals` (PR #4) history on GitHub contains `evals/golden/lumen/*` with real response ids, meeting file names and one health marker (no quote text). Also `main` history has two real ids in an old test (replaced in 42f4d5f). Purging needs force-push/branch deletion (denied by policy) and GitHub support for `refs/pull/4/*`. Plan: squash-merge PR #4 so `main` never carries the lumen files; then Oleg decides on deleting the branch / asking GitHub to purge PR refs.
 - Live eval (first real API run, messy pack, $0.12, 38 calls, p95 15 s): judge too strict → 6/7 findings dropped `judge_failed`; golden A6 label wrong (routing-live question HAS evidence → should be `answered`); offline tier is tautological (recorded outputs authored by the worker). Workers can't run live (no .env in worktrees): orchestrator runs live gate by checking out the merge commit in the main tree.
 - git 2.28 on this machine: pre-commit's pre-push stage unusable → native hook `scripts/install_git_hooks.sh` (suggest upgrading git).
