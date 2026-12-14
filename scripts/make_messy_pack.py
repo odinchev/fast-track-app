@@ -212,7 +212,8 @@ for pid in ids:
         score, text = T.get((pid, qid), ("", ""))
         if not score:
             # deterministic filler scores: leadership high, team low-mid, no text
-            base = 8 if pid in LEAD else 4
+            # SQ-5 (strategy clarity) is the agreement decoy: the team scores it high too.
+            base = 8 if pid in LEAD else (7 if qid == "SQ-5" else 4)
             score = str(base + (int(pid[2:]) + int(qid[3:])) % 3)
         if qid == "SQ-6" and not text and (int(pid[2:]) % 4):
             continue  # most people skip the open question

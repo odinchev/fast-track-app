@@ -47,3 +47,6 @@ evals/out/
 .coverage
 htmlcov/
 .claude/settings.local.json
+
+# Golden labels for the real pack hold client record ids and file names: local only (D-69)
+evals/golden/lumen/

@@ -9,24 +9,24 @@ AC ids refer to SPEC §14. Branches and owned paths: CLAUDE.md "Ownership" and `
 - [x] Synthetic messy pack `tests/packs/messy/` + `tests/packs/messy.EXPECTED.md` (D-54, D-55)
 - [x] run.sh (one command, no `.env` reads in shell)
 - [x] STATUS.md, TASKS.md, BUILD_TELEMETRY.md, PLAN.md template, AGENT_LOG.md skeleton
-- [ ] `master` → `main`; initial commit pushed; CI green on `main`
+- [x] `master` → `main`; initial commit pushed; CI green on `main`
 
 ## pipeline-worker → `feat/pipeline` (`src/pipeline/**`, `tests/test_pipeline.py`, `tests/fixtures/**`)
-- [ ] `python -m src.pipeline ingest <pack> [--db] [--rebuild]` with skip/exit-2 re-run semantics (SPEC §2)
-- [ ] File recognition by name + header; `file.unknown_kind`, `file.missing`, `file.empty`, `file.encoding` (D-11, D-03)
-- [ ] Strict UTF-8, BOM strip, newline style recorded; raw_records hold exact decoded records (D-03, D-04)
-- [ ] RFC 4180 CSV incl. quoted newlines, doubled quotes; extra column warned, field count rejected (D-05)
-- [ ] people: duplicate id, missing field, consent normalisation (empty/unknown → no), unknown manager, no team (D-08)
-- [ ] Leadership cohort (D-13); consent labels incl. C2 + D-15 via `v_people_safe`
-- [ ] survey: unknown person/question, score 1..10 integer only, timestamp repair, duplicate id, superseded (D-07)
-- [ ] meetings: header, date fallback, attendees, `[HH:MM] Name:` turns, speaker resolution (D-09), continuations (D-10)
-- [ ] docs: line spans; external trust for vendor/outside docs (D-12)
-- [ ] spans: deterministic ids, `redact_phones`, `has_phone`, `lang`, `rule_tags` → `span_tags`
-- [ ] Quarantine reasons contain only codes/column names/counts (no values)
-- [ ] Lineage roots (raw → clean → span); `v_lineage_orphans` empty
-- [ ] Erasure CLI `python -m src.pipeline erase <person_id>`: closure via `ERASURE_CLOSURE_SQL`, FTS + caches purged, VACUUM, `erasure_audit` without PII, re-derive, exit codes 0/2/3/4 (SPEC §12)
-- [ ] Tests: AC-P1…P11, every trap in `tests/packs/messy.EXPECTED.md`, extra edge fixtures
-- [ ] PR opened with `gh pr create`; CI green; OWASP review fixed; merged by orchestrator
+- [x] `python -m src.pipeline ingest <pack> [--db] [--rebuild]` with skip/exit-2 re-run semantics (SPEC §2)
+- [x] File recognition by name + header; `file.unknown_kind`, `file.missing`, `file.empty`, `file.encoding` (D-11, D-03)
+- [x] Strict UTF-8, BOM strip, newline style recorded; raw_records hold exact decoded records (D-03, D-04)
+- [x] RFC 4180 CSV incl. quoted newlines, doubled quotes; extra column warned, field count rejected (D-05)
+- [x] people: duplicate id, missing field, consent normalisation (empty/unknown → no), unknown manager, no team (D-08)
+- [x] Leadership cohort (D-13); consent labels incl. C2 + D-15 via `v_people_safe`
+- [x] survey: unknown person/question, score 1..10 integer only, timestamp repair, duplicate id, superseded (D-07)
+- [x] meetings: header, date fallback, attendees, `[HH:MM] Name:` turns, speaker resolution (D-09), continuations (D-10)
+- [x] docs: line spans; external trust for vendor/outside docs (D-12)
+- [x] spans: deterministic ids, `redact_phones`, `has_phone`, `lang`, `rule_tags` → `span_tags`
+- [x] Quarantine reasons contain only codes/column names/counts (no values)
+- [x] Lineage roots (raw → clean → span); `v_lineage_orphans` empty
+- [x] Erasure CLI `python -m src.pipeline erase <person_id>`: closure via `ERASURE_CLOSURE_SQL`, FTS + caches purged, VACUUM, `erasure_audit` without PII, re-derive, exit codes 0/2/3/4 (SPEC §12)
+- [x] Tests: AC-P1…P11, every trap in `tests/packs/messy.EXPECTED.md`, extra edge fixtures
+- [x] PR opened with `gh pr create`; CI green; OWASP review fixed; merged by orchestrator
 
 ## ai-evals-worker → `feat/ai-evals` (`src/ai/**`, `evals/**`, `tests/test_ai.py`)
 - [ ] `src/ai/client.py`: the only SDK caller; routes, structured outputs, prompt caching, no sampling params, refusal/max_tokens handling, `llm_calls` with `cost_usd` + latency, budget checks, `llm_cache`; key from `Settings.anthropic_api_key` (D-53)
@@ -55,17 +55,17 @@ AC ids refer to SPEC §14. Branches and owned paths: CLAUDE.md "Ownership" and `
 - [ ] PR opened; CI green; review fixed; **left open for Oleg's review (D-57)**
 
 ## ui-worker → `feat/ui` (`frontend/**`)
-- [ ] Vite + React + TS strict + Tailwind; exact pins; lockfile; scripts dev/typecheck/test/build
-- [ ] Layout and flow match `design/index.html` (D-58): top bar, Broken Links master/detail, source drawer, Ask, My responses, run panel, signed-out screen
-- [ ] Typed API client (same-origin credentials, `X-FT-CSRF: 1` on POST); error/401/403/429 states
-- [ ] Quotes as text in `<blockquote>` (pre-wrap), `lang` + gloss outside (C4), sensitive collapsed, external/injection/summary badges
-- [ ] Team member sees My responses only; no evidence in storage or URLs
-- [ ] Ask footer: trace id, cost, latency; distinct states (answered, insufficient evidence, refused, error, rate-limited)
-- [ ] Tests: AC-U1…U5 with synthetic mocks only
-- [ ] PR opened; CI green; review fixed; merged
+- [x] Vite + React + TS strict + Tailwind; exact pins; lockfile; scripts dev/typecheck/test/build
+- [x] Layout and flow match `design/index.html` (D-58): top bar, Broken Links master/detail, source drawer, Ask, My responses, run panel, signed-out screen
+- [x] Typed API client (same-origin credentials, `X-FT-CSRF: 1` on POST); error/401/403/429 states
+- [x] Quotes as text in `<blockquote>` (pre-wrap), `lang` + gloss outside (C4), sensitive collapsed, external/injection/summary badges
+- [x] Team member sees My responses only; no evidence in storage or URLs
+- [x] Ask footer: trace id, cost, latency; distinct states (answered, insufficient evidence, refused, error, rate-limited)
+- [x] Tests: AC-U1…U5 with synthetic mocks only
+- [x] PR opened; CI green; review fixed; merged
 
 ## Phase 3: review, merge, integrate (orchestrator)
-- [ ] OWASP reviewer + orchestrator audit of each PR; findings sent back; re-review until clean
+- [ ] OWASP reviewer + orchestrator audit of each PR; findings sent back; re-review until clean (PR #1 ui: done)
 - [ ] Merge `feat/pipeline`, `feat/ai-evals`, `feat/ui` (all checks green)
 - [ ] `feat/integration` from `main` + merge `feat/auth-api`; wire AskEngine; OpenAPI ↔ TS check
 - [ ] E2E (I1) on `tests/packs/messy` and the real pack: logins ×3, Broken Links ≥3 verified, Ask answer + decline, erasure, costs/time to first finding
