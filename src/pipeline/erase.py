@@ -13,6 +13,7 @@ import sqlite3
 import subprocess
 import sys
 from collections import defaultdict
+from collections.abc import Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -322,11 +323,15 @@ def _verify(
     if conn.execute("SELECT 1 FROM v_lineage_orphans LIMIT 1").fetchone() is not None:
         failures.append("lineage_orphans")
 
+    if _live_token_hits(conn, person_id) > 0:
+        failures.append("person_id_in_db_values")
     blob = _bytes_of(db_path)
-    token = re.compile(
-        rb"(?<![A-Za-z0-9_-])" + re.escape(person_id.encode("utf-8")) + rb"(?![A-Za-z0-9_-])"
-    )
-    if token.search(blob):
+    for (sql,) in conn.execute("SELECT sql FROM sqlite_master WHERE sql IS NOT NULL").fetchall():
+        blob = blob.replace(sql.encode("utf-8"), b"")  # the schema text is not customer data
+    # Packed rows have no separators between columns, so a boundary check on raw bytes is
+    # unreliable: a plain substring search is used, and only when no live value contains the
+    # id as a substring (e.g. a longer id such as K-060) that would make a hit legitimate.
+    if _live_substring_hits(conn, person_id) == 0 and person_id.encode("utf-8") in blob:
         failures.append("person_id_in_db_bytes")
     # A former text that other people's surviving records also contain (e.g. "Agreed.") is
     # legitimately still in the file: only texts unique to the erased person are checked.
@@ -339,6 +344,35 @@ def _verify(
             failures.append("former_text_in_db_bytes")
             break
     return failures
+
+
+def _text_cells(conn: sqlite3.Connection) -> Iterator[str]:
+    """Every TEXT value of every table (virtual tables included, FTS shadow tables excluded)."""
+    tables = [
+        r[0]
+        for r in conn.execute(
+            "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'"
+            " AND name NOT LIKE 'spans_fts_%'"
+        )
+    ]
+    for table in tables:
+        cols = [r["name"] for r in conn.execute(f'PRAGMA table_info("{table}")')]
+        if not cols:
+            continue
+        select = ", ".join(f'"{c}"' for c in cols)
+        for row in conn.execute(f'SELECT {select} FROM "{table}"'):  # noqa: S608
+            for value in row:
+                if isinstance(value, str):
+                    yield value
+
+
+def _live_token_hits(conn: sqlite3.Connection, person_id: str) -> int:
+    token = re.compile(r"(?<![A-Za-z0-9_-])" + re.escape(person_id) + r"(?![A-Za-z0-9_-])")
+    return sum(1 for value in _text_cells(conn) if token.search(value))
+
+
+def _live_substring_hits(conn: sqlite3.Connection, person_id: str) -> int:
+    return sum(1 for value in _text_cells(conn) if person_id in value)
 
 
 def derive_available() -> bool:
