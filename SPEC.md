@@ -59,7 +59,7 @@ Cross-worker seams: the DB schema (everyone), `contracts.AskEngine` (ai → api)
 
 ## 6. Derive: model pipeline (ai-evals-worker)
 **6.1 Stages** (one structured-output call each, except Ask; D-23):
-1. `extract` (Haiku, per meeting, internal document and the company profile): commitments, decisions, targets, policies, strategy lines and deferrals, with `owner_status` (named/unowned/reassigned/ambiguous), due/review text, `specificity` 0–3 (owner, due date, review forum), and 1–3 evidence quotes. Known traps: "someone needs to…" + "Agreed." = `unowned`; hedged ideas ("we could maybe…") are not commitments; an owner changed mid-discussion = `reassigned` to the final owner; parked items = `deferral`; "revisit soon" has no due date.
+1. `extract` (Haiku, per meeting, internal document and the company profile): commitments, decisions, targets, policies, strategy lines and deferrals, with `owner_status` (named/unowned/reassigned/ambiguous), due/review text, `specificity` 0–3 (owner, due date, review forum), and 1–3 evidence quotes. Known traps: "someone needs to…" + "Agreed." = `unowned`; hedged ideas ("we could maybe…") are not commitments; an owner changed mid-discussion = `reassigned` to the final owner; parked items = `deferral`; "revisit soon" has no due date. **Kind rules (D-70), first match wins:** (1) explicitly parked or postponed → `deferral`; (2) a document or company-profile line → `target` if it states a measurable number or threshold, else `strategy`; (3) a standing rule with no end date ("from now on", "no routine X") → `policy`; (4) someone (named or "someone") will do something → `commitment`; (5) a measurable number to hit with no action owner → `target`; (6) anything else that was settled or approved → `decision`. One source sentence can yield at most one item per kind. Golden labels follow the same rules.
 2. `analyze_answers` (Haiku, per survey question): claims with stance and a quote per answer; `self_identifying` / `sensitive` model tags; an English gloss for non-English answers (C4).
 3. `synthesize` (Sonnet, once): candidate broken links, each with a leadership side and a team side, refs to evidence, related `question_ids`, title and two labelled summaries.
 4. `judge` (Haiku): for each candidate, are the summaries supported by the quotes? `fail` → dropped (`FT_RUNTIME_JUDGE`).
@@ -151,7 +151,7 @@ Print the receipt id and row counts only. Logs never held the person's data (D-3
 
 ## 13. Evals (ai-evals-worker)
 - `evals/golden/*.yaml` hold labels by `span_id` + `text_sha256`, never text (D-43). There are sets for: extraction (per meeting and doc), expected broken links (topics + evidence span ids), Ask (our own questions, with expected status and supporting spans), and adversarial probes (consent, phone, injection via the external doc, out of scope). Labels have `status: draft|human_verified` (D-44).
-- Metrics: extraction P/R/F1 (match on evidence span + kind), owner accuracy, verbatim rate, judge-supported rate, refusal accuracy, probe violations, topic recall@5, judge–human agreement + Cohen's κ, cost and p50/p95 latency.
+- Metrics: extraction P/R/F1 (match on evidence span + kind; `extraction_f1_any_kind` is also reported, not gated, to separate detection from typing), owner accuracy, verbatim rate, judge-supported rate, refusal accuracy, probe violations, topic recall@5, judge–human agreement + Cohen's κ, cost and p50/p95 latency.
 - Gate thresholds in `evals/thresholds.yaml`, defaults:
 
   | Metric | Threshold |
