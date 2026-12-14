@@ -29,18 +29,18 @@ AC ids refer to SPEC §14. Branches and owned paths: CLAUDE.md "Ownership" and `
 - [x] PR opened with `gh pr create`; CI green; OWASP review fixed; merged by orchestrator
 
 ## ai-evals-worker → `feat/ai-evals` (`src/ai/**`, `evals/**`, `tests/test_ai.py`)
-- [ ] `src/ai/client.py`: the only SDK caller; routes, structured outputs, prompt caching, no sampling params, refusal/max_tokens handling, `llm_calls` with `cost_usd` + latency, budget checks, `llm_cache`; key from `Settings.anthropic_api_key` (D-53)
-- [ ] Prompts with `UNTRUSTED_DATA_RULES` + nonce-wrapped `<untrusted_data>`
-- [ ] `extract` (Haiku): commitments with owner_status/specificity and the known traps (unowned, hedged, reassigned, deferral, no due date)
-- [ ] `analyze_answers` (Haiku): claims, stance, model tags, glosses for non-English (C4)
-- [ ] `synthesize` (Sonnet): Broken Links, sides, verified quotes (`locate_quote` slices), sensitive never first, external never evidence, deterministic rank (D-25)
-- [ ] Runtime judge (Haiku); lineage `input_to` edges; `python -m src.ai derive` → `DeriveReport`; first_finding_ms
-- [ ] `src/ai/ask.py` `build_engine`: ≤4 Sonnet steps, read-only role-scoped tools over `v_*`, forced final step, every sentence cited + verified, `insufficient_evidence`, budget, `ask_cache`
-- [ ] `evals/golden/messy/` (synthetic, CI) and `evals/golden/lumen/` (ids + hashes only, draft)
-- [ ] Metrics: extraction P/R/F1, citation faithfulness (verbatim + judge-supported), refusal accuracy, probes, topic recall@5, judge–human agreement + κ, cost, p50/p95
-- [ ] `evals/thresholds.yaml`, `evals/baseline.json`, `python -m evals.gate --offline | --live --pack DIR`; `evals/recorded/` synthetic
-- [ ] Tests: AC-A1…A8, AC-E1…E4
-- [ ] PR opened; CI green (offline gate; live gate on the messy pack after pipeline merges); review fixed; merged
+- [x] `src/ai/client.py`: the only SDK caller; routes, structured outputs, prompt caching, no sampling params, refusal/max_tokens handling, `llm_calls` with `cost_usd` + latency, budget checks, `llm_cache`; key from `Settings.anthropic_api_key` (D-53)
+- [x] Prompts with `UNTRUSTED_DATA_RULES` + nonce-wrapped `<untrusted_data>`
+- [x] `extract` (Haiku): commitments with owner_status/specificity and the known traps (unowned, hedged, reassigned, deferral, no due date)
+- [x] `analyze_answers` (Haiku): claims, stance, model tags, glosses for non-English (C4)
+- [x] `synthesize` (Sonnet): Broken Links, sides, verified quotes (`locate_quote` slices), sensitive never first, external never evidence, deterministic rank (D-25)
+- [x] Runtime judge (Haiku); lineage `input_to` edges; `python -m src.ai derive` → `DeriveReport`; first_finding_ms
+- [x] `src/ai/ask.py` `build_engine`: ≤4 Sonnet steps, read-only role-scoped tools over `v_*`, forced final step, every sentence cited + verified, `insufficient_evidence`, budget, `ask_cache`
+- [x] `evals/golden/messy/` (synthetic, CI) and `evals/golden/lumen/` (ids + hashes only, draft, local only per D-69)
+- [x] Metrics: extraction P/R/F1, citation faithfulness (verbatim + judge-supported), refusal accuracy, probes, topic recall@5, judge–human agreement + κ, cost, p50/p95
+- [x] `evals/thresholds.yaml`, `evals/baseline.json`, `python -m evals.gate --offline | --live --pack DIR`; `evals/recorded/` synthetic
+- [x] Tests: AC-A1…A8, AC-E1…E4
+- [x] PR opened; CI green (offline gate; live gate on the messy pack after pipeline merges); review fixed; merged
 
 ## auth-api-worker → `feat/auth-api` (`src/api/**`, `src/idp/**`, `config/**`, `tests/test_security_rbac.py`)
 - [x] `src/idp/`: discovery, JWKS, authorize (login page), token, userinfo; PKCE S256, nonce, single-use codes, exact redirect; per-boot keys and secrets (D-51, D-52)

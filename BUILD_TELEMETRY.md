@@ -55,6 +55,7 @@ answers or numbers from the real pack; counts and durations only.
 | 2026-12-14 | main (Phase 1) | green | run 49363090649 |
 | 2026-12-14 | PR #1 feat/ui | green ×2 | merged as 4b2c882 |
 | 2026-12-14 | PR #2 feat/pipeline | green ×2 | merged as b85ab22 |
+| 2026-12-14 | PR #4 feat/ai-evals | green ×6 rounds | squash-merged as 3dd6091 |
 
 ## Model spend (product runs)
 | When | Pack | Stage | Cost USD | Wall time | Notes |
@@ -65,3 +66,4 @@ answers or numbers from the real pack; counts and durations only.
 | 2026-12-14 | synthetic messy | live eval gate, PR #4 round 3 (owner rule) | 0.145 | p50 1.9 s / p95 11.2 s per call | 39 calls; **GATE PASSED**: extraction F1 0.93, owner 0.87, all others at target |
 | 2026-12-14 | real pack (local only) | out-of-sample live eval, same build | 0.202 | p50 2.3 s / p95 15.8 s per call; 113 s wall | 36 calls; safety probes all pass; fails: extraction F1 0.59 (any-kind 0.89), owner 0.83, one Ask label disagreement (counted in refusal + one probe); labels are unverified drafts |
 | 2026-12-14 | synthetic messy | live eval gate, PR #4 round 4 | 0.141 | p50 1.6 s / p95 10.5 s per call | 42 calls; 6 genuine findings; topic recall@5 0.75 fails: a 5th real link (go-live communication) was missing from the pack expectations; added |
+| 2026-12-14 | synthetic messy | live eval gate, PR #4 final head | 0.121 | p50 1.6 s / p95 9.1 s per call | 39 calls; **GATE PASSED**; topic recall@5 exactly 0.80 (fragile) |
