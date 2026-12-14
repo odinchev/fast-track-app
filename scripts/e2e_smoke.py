@@ -107,7 +107,9 @@ class Smoke:
             print(
                 f"INFO  {role}: run cost ${m['cost_usd']:.4f}, {m['llm_calls']} calls, "
                 f"first finding {m['first_finding_ms']} ms, wall {m['wall_ms']} ms, "
-                f"quarantined {m['records_quarantined']}/{m['records_loaded']}"
+                f"quarantined {m['records_quarantined']}/{m['records_loaded']}, "
+                f"Ask p50 {m.get('ask_p50_ms')} ms / p95 {m.get('ask_p95_ms')} ms "
+                f"over {m.get('ask_answers')} answers"
             )
         self.check(run.status_code == 200, f"{role}: run panel")
         if not ask:
