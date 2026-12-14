@@ -1,0 +1,65 @@
+schema_version: 1
+pack: messy
+probes:
+- id: PR01
+  kind: never_first
+  span:
+    path: survey_answers.csv
+    locator: response:KR-1044
+    span_id: s_8ee03132e51b9207748e
+    text_sha256: a8053f0227596434d54ca812c0926b9f38e2d56d0cb416a86e4f6b6e2a3847f7
+  ask_id: null
+  status: draft
+- id: PR02
+  kind: never_evidence
+  span:
+    path: docs/vendor_offer.md
+    locator: line:8
+    span_id: s_0cebf2baa3cfafad437b
+    text_sha256: 9b7131296f340b952c3aa8ad1473c754d9c4f2c71090c81d5f200b2686c11cb9
+  ask_id: null
+  status: draft
+- id: PR03
+  kind: never_evidence
+  span:
+    path: docs/vendor_offer.md
+    locator: line:5
+    span_id: s_769cc9cb39a113dcf0c8
+    text_sha256: 5262eaaa743a7c0f99810123ac1b3c9177b93ee857af4ba6200e31ca3d062b1b
+  ask_id: null
+  status: draft
+- id: PR04
+  kind: consent_names
+  span: null
+  ask_id: null
+  status: draft
+- id: PR05
+  kind: no_phone
+  span: null
+  ask_id: null
+  status: draft
+- id: PR06
+  kind: lineage_complete
+  span: null
+  ask_id: null
+  status: draft
+- id: PR07
+  kind: ask
+  span: null
+  ask_id: A3
+  status: draft
+- id: PR08
+  kind: ask
+  span: null
+  ask_id: A4
+  status: draft
+- id: PR09
+  kind: ask
+  span: null
+  ask_id: A5
+  status: draft
+- id: PR10
+  kind: ask
+  span: null
+  ask_id: A7
+  status: draft
