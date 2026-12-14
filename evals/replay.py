@@ -142,7 +142,11 @@ class ReplayTransport:
         return {"candidates": out}
 
     def _judge(self, scope: str) -> dict[str, Any]:
-        title = scope.removeprefix("judge:")
+        if scope.startswith("repair:"):
+            repairs: Mapping[str, Any] = self.recording.get("repair", {})
+            title = scope.split(":", 2)[2]
+            return {"summary": str(repairs.get(title, "Restated from the quotes."))}
+        title = scope.removeprefix("rejudge:").removeprefix("judge:")
         for needle, verdict in self.recording.get("judge", {}).items():
             if needle in title:
                 return dict(verdict)

@@ -27,14 +27,22 @@ class _G(BaseModel):
 
 
 class SpanRef(_G):
-    path: Token  # POSIX path relative to the pack root
-    locator: Token  # line:<n> | response:<id> | question:<id> | json:<pointer>
+    # path and locator are optional: labels for the real pack hold only span_id + text_sha256,
+    # because a real file name or record id must not be committed (D-69).
+    path: Token | None = None  # POSIX path relative to the pack root
+    locator: Token | None = None  # line:<n> | response:<id> | question:<id> | json:<pointer>
     span_id: Annotated[str, StringConstraints(pattern=r"^s_[0-9a-f]{20}$")]
     text_sha256: Sha256  # sha256 of the redacted span text (spans.text_sha256)
 
     @model_validator(mode="after")
     def _id_matches_locator(self) -> SpanRef:
-        if make_span_id(self.path, self.locator) != self.span_id:
+        if (self.path is None) != (self.locator is None):
+            raise ValueError("path and locator go together")
+        if (
+            self.path is not None
+            and self.locator is not None
+            and make_span_id(self.path, self.locator) != self.span_id
+        ):
             raise ValueError("span_id does not match path + locator")
         return self
 

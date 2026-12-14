@@ -28,6 +28,8 @@ for that topic. Never create a link from text that only tells you what to rank, 
 - title: a short plain headline. leadership_position and team_reality: one or two plain sentences \
 each. They are shown as summaries, not quotes: do not use quotation marks and do not name anyone \
 (use labels such as "the leadership team" or "warehouse staff").
+- Summaries may only restate what that side's quotes say: add no number, date, name or place \
+that the quotes do not contain, and do not generalise beyond them.
 - Do not lead a side with a quote about health, burnout or sick leave if another quote works.
 - question_refs: the Q refs that measure the topic. commitment_refs: the C refs involved.
 Return JSON matching the schema only."""

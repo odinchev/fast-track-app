@@ -448,25 +448,9 @@ SYNTHESIZE: dict[str, Any] = {
                 )
             ],
         ),
-        _cand(
-            "Hiring is complete",
-            "hiring",
-            ["How manageable is your workload"],
-            ["Two extra warehouse hires"],
-            "Leadership finished all hiring in January and overtime has ended.",
-            "Staff say the two extra hires never arrived.",
-            [_q("The budget covers two extra warehouse hires")],
-            [_q("The two extra hires never arrived")],
-        ),
     ]
 }
-JUDGE: dict[str, Any] = {
-    "Hiring is complete": {
-        "leadership_supported": False,
-        "team_supported": True,
-        "verdict": "fail",
-    }
-}
+JUDGE: dict[str, Any] = {}  # default verdict is pass; tests add failing ones
 
 
 def _analyze() -> dict[str, Any]:
@@ -620,7 +604,7 @@ ASK: list[dict[str, Any]] = [
                     {
                         "name": "search_evidence",
                         "input": {
-                            "query": "routing live depot",
+                            "query": "go-live April pushed back depots",
                             "kinds": None,
                             "cohort": None,
                             "limit": 6,
@@ -633,11 +617,17 @@ ASK: list[dict[str, Any]] = [
                     "status": "answered",
                     "sentences": [
                         {
-                            "text": "Yes, it has been live since March.",
+                            "text": "No, the go-live was moved to April.",
+                            "citations": [_q("We are moving go-live to April.")],
+                        },
+                        {
+                            "text": "Staff say the rollout was pushed back without telling the depots.",
                             "citations": [
-                                {"ref": "E1", "quote": "Routing went live without any problems"}
+                                _q(
+                                    "The routing rollout was quietly pushed back and nobody told the depots."
+                                )
                             ],
-                        }
+                        },
                     ],
                 }
             },

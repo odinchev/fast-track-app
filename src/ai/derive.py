@@ -35,6 +35,7 @@ from src.contracts import (
     locate_quote,
     node_key,
     rank_score,
+    redact_phones,
     sha256_text,
     utc_now_iso,
 )
@@ -57,6 +58,7 @@ from .schemas import (
     AnalyzeOut,
     ExtractOut,
     JudgeOut,
+    RepairOut,
     SynthCandidate,
     SynthOut,
 )
@@ -94,6 +96,7 @@ class _Candidate:
     commitment_ids: list[str] = field(default_factory=list)
     drop_reason: str | None = None
     faithfulness: str = "unchecked"
+    judged: bool = False
 
 
 @dataclass(slots=True)
@@ -125,6 +128,33 @@ class _Ctx:
 
 def _digest(*parts: object) -> str:
     return hashlib.sha256("|".join(str(p) for p in parts).encode("utf-8")).hexdigest()
+
+
+def _clean(text: str | None, limit: int) -> str:
+    """A model-written string made safe to store: phones redacted, whitespace folded, and
+    empty when it tries to carry an untrusted-data wrapper (second-order injection, D-37)."""
+    out = " ".join(redact_phones(text or "").split())[:limit]
+    return "" if "untrusted_data" in out.casefold() else out
+
+
+def _attrs_digest(spans: list[SpanRow]) -> str:
+    """Rendered attributes that are not part of the span text but change the prompt."""
+    return _digest(
+        *[
+            (
+                s.span_id,
+                s.speaker_label,
+                s.speaker_role,
+                s.score,
+                s.question_text,
+                s.turn_time,
+                (s.occurred_at or "")[:10],
+                s.sensitive,
+                s.is_leadership,
+            )
+            for s in spans
+        ]
+    )
 
 
 def _span_inputs(spans: list[SpanRow]) -> list[Fingerprint]:
@@ -177,6 +207,9 @@ def derive(
     try:
         _stage_extract(ctx)
         _stage_analyze(ctx)
+        # Model-flagged tags (sensitive, self-identifying) now exist: reload first (D-18).
+        ctx.spans = load_spans(conn)
+        ctx.by_id = {sp.span_id: sp for sp in ctx.spans}
         _stage_synthesize(ctx)
         partial = client.budget_hit or ctx.failed_calls > 0
         status = "partial" if partial else "succeeded"
@@ -330,6 +363,7 @@ def _stage_extract(ctx: _Ctx) -> None:
                 "kind": u.kind,
                 "date": u.date,
                 "participants": _digest(*[label for _, label in u.participants]),
+                "attrs": _attrs_digest(list(u.spans)),
             },
         )
         for u, r in zip(units, rendered, strict=True)
@@ -385,7 +419,7 @@ def _store_commitments(
                 for e in evidence
             ):
                 evidence.append(found)
-        statement = " ".join(item.statement.split())[:300]
+        statement = _clean(item.statement, 300)
         if not evidence or not statement:
             dropped += 1
             continue
@@ -394,8 +428,8 @@ def _store_commitments(
         if status is OwnerStatus.UNOWNED:
             owner = None
         due_date = _valid_date(item.due_date)
-        due_text = (item.due_text or "").strip() or None
-        review_text = (item.review_text or "").strip() or None
+        due_text = _clean(item.due_text, 120) or None
+        review_text = _clean(item.review_text, 200) or None
         specificity = (
             int(status in (OwnerStatus.NAMED, OwnerStatus.REASSIGNED))
             + int(bool(due_text or due_date))
@@ -465,7 +499,11 @@ def _stage_analyze(ctx: _Ctx) -> None:
                     schema_model=AnalyzeOut,
                     prompt_version=PROMPT_VERSION,
                     inputs=inputs,
-                    params={"topic": chunk[0].question_topic},
+                    params={
+                        "topic": chunk[0].question_topic,
+                        "question": _digest(question_text),
+                        "attrs": _attrs_digest(chunk),
+                    },
                 )
             )
             rendered.append(r)
@@ -501,7 +539,7 @@ def _store_analysis(ctx: _Ctx, key: str, out: AnalyzeOut, refs: dict[str, str]) 
                     (span.span_id, tag, key),
                 )
         lang = item.detected_lang.strip().casefold().split("-")[0]
-        gloss = (item.gloss_en or "").strip()
+        gloss = _clean(item.gloss_en, 600)
         if gloss and lang != "en":
             conn.execute("DELETE FROM span_glosses WHERE span_id = ?", (span.span_id,))
             conn.execute(
@@ -509,7 +547,7 @@ def _store_analysis(ctx: _Ctx, key: str, out: AnalyzeOut, refs: dict[str, str]) 
                 " created_at) VALUES (?, ?, ?, ?, ?)",
                 (span.span_id, gloss, lang if _LANG.match(lang) else "und", key, utc_now_iso()),
             )
-        claim = " ".join((item.claim or "").split())[:300]
+        claim = _clean(item.claim, 300)
         if span.is_leadership or not claim or not item.quote:
             continue
         match = locate_quote(item.quote, span.text)
@@ -548,6 +586,7 @@ class _SynthInput:
     question_refs: dict[str, str]  # Q-ref -> question id
     inputs: list[Fingerprint]
     stats_hash: str
+    attrs_hash: str
     commitment_specificity: dict[str, int]
     commitment_spans: dict[str, set[str]]
 
@@ -688,7 +727,12 @@ def _build_synth_input(ctx: _Ctx) -> _SynthInput | None:
         commitment_refs=commitment_refs,
         question_refs=question_refs,
         inputs=inputs,
-        stats_hash=_digest(*stat_parts),
+        stats_hash=_digest(
+            *stat_parts, *[f"{r}:{q}:{all_questions[q]}" for r, q in question_refs.items()]
+        ),
+        attrs_hash=_attrs_digest(
+            [s for _, s in leadership_spans] + [v.span for _, v in team_views]
+        ),
         commitment_specificity=spec_by_ref,
         commitment_spans=spans_by_ref,
     )
@@ -707,7 +751,11 @@ def _stage_synthesize(ctx: _Ctx) -> None:
         schema_model=SynthOut,
         prompt_version=PROMPT_VERSION,
         inputs=built.inputs,
-        params={"stats": built.stats_hash, "limit": FINDINGS_TARGET[1]},
+        params={
+            "stats": built.stats_hash,
+            "attrs": built.attrs_hash,
+            "limit": FINDINGS_TARGET[1],
+        },
     )
     (result,) = ctx.client.run_calls([spec])
     _count_failures(ctx, [result])
@@ -776,9 +824,9 @@ def _verify_candidate(
         qids = sorted({q.question_id for q in result.team if q.question_id})
     result.question_ids = list(dict.fromkeys(qids))
     if (
-        not cand.title.strip()
-        or not cand.leadership_position.strip()
-        or not cand.team_reality.strip()
+        not _clean(cand.title, 200)
+        or not _clean(cand.leadership_position, 600)
+        or not _clean(cand.team_reality, 600)
     ):
         result.drop_reason = "empty_text"
     elif not result.leadership or not result.team:
@@ -788,13 +836,9 @@ def _verify_candidate(
     return result
 
 
-def _judge(ctx: _Ctx, survivors: list[_Candidate]) -> None:
-    if not ctx.settings.runtime_judge:
-        return
-    if not survivors:
-        return
+def _judge_specs(ctx: _Ctx, cands: list[_Candidate], tag: str) -> list[CallSpec]:
     specs: list[CallSpec] = []
-    for c in survivors:
+    for c in cands:
         lq = [q.text for q in c.leadership]
         tq = [q.text for q in c.team]
         user = judge_prompt.render(
@@ -807,7 +851,7 @@ def _judge(ctx: _Ctx, survivors: list[_Candidate]) -> None:
         specs.append(
             CallSpec(
                 purpose=LlmPurpose.JUDGE,
-                scope=f"judge:{c.cand.title}",
+                scope=f"{tag}:{c.cand.title}",
                 system=judge_prompt.SYSTEM,
                 user=user,
                 schema_model=JudgeOut,
@@ -821,21 +865,85 @@ def _judge(ctx: _Ctx, survivors: list[_Candidate]) -> None:
                 },
             )
         )
-    results = ctx.client.run_calls(specs)
-    for c, result in zip(survivors, results, strict=True):
-        if result.status is not LlmStatus.OK:
+    return specs
+
+
+def _apply_verdicts(ctx: _Ctx, cands: list[_Candidate], results: list[CallResult]) -> list[Any]:
+    """Set faithfulness; returns the judge outputs of the candidates that failed."""
+    failed: list[Any] = []
+    for c, result in zip(cands, results, strict=True):
+        if result.status is not LlmStatus.OK or not isinstance(result.parsed, JudgeOut):
             c.drop_reason = "judge_unavailable"
             ctx.failed_calls += 1
-        elif isinstance(result.parsed, JudgeOut):
-            if (
-                result.parsed.verdict == "pass"
-                and result.parsed.leadership_supported
-                and result.parsed.team_supported
-            ):
-                c.faithfulness = "pass"
-            else:
-                c.faithfulness = "fail"
-                c.drop_reason = "judge_failed"
+            failed.append(None)
+            continue
+        c.judged = True
+        verdict = result.parsed
+        if verdict.verdict == "pass" and verdict.leadership_supported and verdict.team_supported:
+            c.faithfulness = "pass"
+            c.drop_reason = None
+            failed.append(None)
+        else:
+            c.faithfulness = "fail"
+            c.drop_reason = "judge_failed"
+            failed.append(verdict)
+    return failed
+
+
+def _repair(ctx: _Ctx, cands: list[_Candidate], verdicts: list[Any]) -> list[_Candidate]:
+    """One constrained rewrite of each failing side's summary from its own quotes."""
+    specs: list[CallSpec] = []
+    targets: list[tuple[_Candidate, str]] = []
+    for c, verdict in zip(cands, verdicts, strict=True):
+        if verdict is None:
+            continue
+        for side, supported, summary, quotes in (
+            ("leadership", verdict.leadership_supported, c.cand.leadership_position, c.leadership),
+            ("team", verdict.team_supported, c.cand.team_reality, c.team),
+        ):
+            if supported:
+                continue
+            inputs = [
+                Fingerprint(node_key(NodeType.SPAN, q.span_id), ctx.by_id[q.span_id].text_sha256)
+                for q in quotes
+            ]
+            specs.append(
+                CallSpec(
+                    purpose=LlmPurpose.JUDGE,
+                    scope=f"repair:{side}:{c.cand.title}",
+                    system=judge_prompt.REPAIR_SYSTEM,
+                    user=judge_prompt.render_repair(summary, [q.text for q in quotes], ctx.nonce),
+                    schema_model=RepairOut,
+                    prompt_version=PROMPT_VERSION,
+                    inputs=list(dict.fromkeys(inputs)),
+                    params={"side": side, "summary": _digest(summary)},
+                )
+            )
+            targets.append((c, side))
+    if not specs:
+        return []
+    repaired: dict[int, _Candidate] = {}
+    for (c, side), result in zip(targets, ctx.client.run_calls(specs), strict=True):
+        if not isinstance(result.parsed, RepairOut):
+            continue
+        text = _clean(result.parsed.summary, 600)
+        if not text:
+            continue
+        field_name = "leadership_position" if side == "leadership" else "team_reality"
+        c.cand = c.cand.model_copy(update={field_name: text})
+        repaired[c.index] = c
+    return list(repaired.values())
+
+
+def _judge(ctx: _Ctx, survivors: list[_Candidate]) -> None:
+    if not ctx.settings.runtime_judge or not survivors:
+        return
+    results = ctx.client.run_calls(_judge_specs(ctx, survivors, "judge"))
+    verdicts = _apply_verdicts(ctx, survivors, results)
+    again = _repair(ctx, survivors, verdicts)
+    if again:
+        second = ctx.client.run_calls(_judge_specs(ctx, again, "rejudge"))
+        _apply_verdicts(ctx, again, second)
 
 
 def _rank_inputs(ctx: _Ctx, c: _Candidate, built: _SynthInput) -> RankInputs:
@@ -908,10 +1016,10 @@ def _commit_findings(ctx: _Ctx, key: str, candidates: list[_Candidate], built: _
                 inputs.team_breadth,
                 inputs.team_size,
                 inputs.specificity,
-                " ".join(c.cand.title.split())[:200],
+                _clean(c.cand.title, 200),
                 slugify(c.cand.topic),
-                " ".join(c.cand.leadership_position.split())[:600],
-                " ".join(c.cand.team_reality.split())[:600],
+                _clean(c.cand.leadership_position, 600),
+                _clean(c.cand.team_reality, 600),
                 _json_list(c.question_ids),
                 c.faithfulness,
                 utc_now_iso(),

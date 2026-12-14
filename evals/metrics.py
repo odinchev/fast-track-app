@@ -125,12 +125,12 @@ def verbatim_rate(conn: sqlite3.Connection, outcomes: Iterable[AskOutcome]) -> f
 
 
 def judge_supported(conn: sqlite3.Connection) -> float | None:
+    """Share of every judged candidate (published or dropped) that the judge passed."""
     row = conn.execute(
-        "SELECT COUNT(*) AS n, COALESCE(SUM(faithfulness = 'pass'), 0) AS ok,"
-        " COALESCE(SUM(faithfulness = 'unchecked'), 0) AS unchecked FROM findings"
-        " WHERE status = 'published'"
+        "SELECT COUNT(*) AS n, COALESCE(SUM(faithfulness = 'pass'), 0) AS ok FROM findings"
+        " WHERE faithfulness <> 'unchecked'"
     ).fetchone()
-    if row["n"] == 0 or row["unchecked"] == row["n"]:
+    if row["n"] == 0:
         return None
     return float(row["ok"]) / float(row["n"])
 
@@ -171,6 +171,13 @@ def _link_matches(link: LinkItem, finding: dict[str, Any]) -> bool:
     return bool(lead and team)
 
 
+def _evidence_overlap(link: LinkItem, finding: dict[str, Any]) -> bool:
+    """Same broken link: shared quoted spans on BOTH sides (question ids alone are not enough)."""
+    lead = {r.span_id for r in link.leadership} & finding["spans"]["leadership"]
+    team = {r.span_id for r in link.team} & finding["spans"]["team"]
+    return bool(lead and team)
+
+
 def topic_recall_at_5(conn: sqlite3.Connection, golden: Golden) -> float | None:
     top = [f for f in _finding_index(conn, published_only=True) if f["rank"] <= 5]
     hits = sum(1 for link in golden.links.links if any(_link_matches(link, f) for f in top))
@@ -187,7 +194,11 @@ def judge_agreement(conn: sqlite3.Connection, golden: Golden) -> dict[str, float
         if item.status != "human_verified" or link is None:
             continue
         match = next(
-            (f for f in findings if f["faithfulness"] != "unchecked" and _link_matches(link, f)),
+            (
+                f
+                for f in findings
+                if f["faithfulness"] != "unchecked" and _evidence_overlap(link, f)
+            ),
             None,
         )
         if match is not None:

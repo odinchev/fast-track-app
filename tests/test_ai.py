@@ -67,10 +67,28 @@ def _settings(**overrides: Any) -> Settings:
     return Settings(_env_file=None, **overrides)
 
 
-def _recording() -> dict[str, Any]:
+def _recording(*, with_bad: bool = False) -> dict[str, Any]:
     loaded: dict[str, Any] = json.loads(
         (EVALS / "recorded" / "messy.json").read_text(encoding="utf-8")
     )
+    if with_bad:  # a candidate whose leadership summary adds facts: the judge must fail it
+        loaded["synthesize"]["candidates"].append(
+            {
+                "title": "Hiring is complete",
+                "topic": "hiring",
+                "question_refs": ["@How manageable is your workload"],
+                "commitment_refs": ["@Two extra warehouse hires"],
+                "leadership_position": "Leadership finished all hiring in January.",
+                "team_reality": "Staff say the two extra hires never arrived.",
+                "leadership_evidence": [{"quote": "The budget covers two extra warehouse hires"}],
+                "team_evidence": [{"quote": "The two extra hires never arrived"}],
+            }
+        )
+        loaded["judge"]["Hiring is complete"] = {
+            "leadership_supported": False,
+            "team_supported": True,
+            "verdict": "fail",
+        }
     return loaded
 
 
@@ -331,12 +349,12 @@ def test_a4_every_finding_quote_is_a_verbatim_slice(pipe: Pipeline) -> None:
 
 def test_a4_bad_model_output_is_rejected_not_published(pipe: Pipeline) -> None:
     assert pipe.report.quotes_rejected >= 1
-    titles = [
-        r[0] for r in pipe.conn.execute("SELECT title FROM findings WHERE status='published'")
-    ]
+    conn = load_pack(PACK)
+    derive(conn, _settings(), transport=ReplayTransport(_recording(with_bad=True)))
+    titles = [r[0] for r in conn.execute("SELECT title FROM findings WHERE status='published'")]
     assert "Hiring is complete" not in titles
     reasons = {
-        r[0] for r in pipe.conn.execute("SELECT drop_reason FROM findings WHERE status='dropped'")
+        r[0] for r in conn.execute("SELECT drop_reason FROM findings WHERE status='dropped'")
     }
     assert reasons <= {
         "one_sided",
@@ -347,6 +365,8 @@ def test_a4_bad_model_output_is_rejected_not_published(pipe: Pipeline) -> None:
         "over_cap",
     }
     assert "judge_failed" in reasons
+    repairs = conn.execute("SELECT COUNT(*) FROM llm_calls WHERE purpose = 'judge'").fetchone()[0]
+    assert repairs > 5  # judge calls, one repair call and one re-judge for the failing candidate
 
 
 def test_a4_published_findings_have_both_sides_internal_and_no_external(pipe: Pipeline) -> None:
@@ -602,6 +622,8 @@ def test_a8_derive_module_has_no_sdk_import() -> None:
 @pytest.mark.parametrize("name", ["messy", "lumen"])
 def test_e1_golden_sets_load_and_hold_ids_and_hashes_only(name: str) -> None:
     directory = EVALS / "golden" / name
+    if not directory.is_dir():
+        pytest.skip("local-only golden set (gitignored, D-69)")
     golden = load_golden(directory)
     assert golden.extraction.items
     assert golden.links.links

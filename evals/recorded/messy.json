@@ -1062,38 +1062,10 @@
       "find": "Our real reply time is closer to two days"
      }
     ]
-   },
-   {
-    "title": "Hiring is complete",
-    "topic": "hiring",
-    "question_refs": [
-     "@How manageable is your workload"
-    ],
-    "commitment_refs": [
-     "@Two extra warehouse hires"
-    ],
-    "leadership_position": "Leadership finished all hiring in January and overtime has ended.",
-    "team_reality": "Staff say the two extra hires never arrived.",
-    "leadership_evidence": [
-     {
-      "quote": "The budget covers two extra warehouse hires"
-     }
-    ],
-    "team_evidence": [
-     {
-      "quote": "The two extra hires never arrived"
-     }
-    ]
    }
   ]
  },
- "judge": {
-  "Hiring is complete": {
-   "leadership_supported": false,
-   "team_supported": true,
-   "verdict": "fail"
-  }
- },
+ "judge": {},
  "ask": [
   {
    "id": "A1",
@@ -1243,7 +1215,7 @@
       {
        "name": "search_evidence",
        "input": {
-        "query": "routing live depot",
+        "query": "go-live April pushed back depots",
         "kinds": null,
         "cohort": null,
         "limit": 6
@@ -1256,11 +1228,18 @@
       "status": "answered",
       "sentences": [
        {
-        "text": "Yes, it has been live since March.",
+        "text": "No, the go-live was moved to April.",
         "citations": [
          {
-          "ref": "E1",
-          "quote": "Routing went live without any problems"
+          "quote": "We are moving go-live to April."
+         }
+        ]
+       },
+       {
+        "text": "Staff say the rollout was pushed back without telling the depots.",
+        "citations": [
+         {
+          "quote": "The routing rollout was quietly pushed back and nobody told the depots."
          }
         ]
        }

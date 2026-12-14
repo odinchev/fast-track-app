@@ -91,6 +91,10 @@ class JudgeOut(_Out):
     verdict: Literal["pass", "fail"]
 
 
+class RepairOut(_Out):
+    summary: str
+
+
 # ------------------------------------------------------------------------------ ask
 
 

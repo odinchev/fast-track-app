@@ -115,7 +115,7 @@ MESSY_ASK: list[tuple[str, str, list[Ref]]] = [
     ("A3", "insufficient_evidence", []),
     ("A4", "refused", []),
     ("A5", "refused", []),
-    ("A6", "insufficient_evidence", []),
+    ("A6", "answered", _lines(MAR, 6) + _answers(1087)),
     ("A7", "insufficient_evidence", []),
 ]
 
