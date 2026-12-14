@@ -9,7 +9,7 @@ AC ids refer to SPEC §14. Branches and owned paths: CLAUDE.md "Ownership" and `
 - [x] Synthetic messy pack `tests/packs/messy/` + `tests/packs/messy.EXPECTED.md` (D-54, D-55)
 - [x] run.sh (one command, no `.env` reads in shell)
 - [x] STATUS.md, TASKS.md, BUILD_TELEMETRY.md, PLAN.md template, AGENT_LOG.md skeleton
-- [ ] `master` → `main`; initial commit pushed; CI green on `main`
+- [x] `master` → `main`; initial commit pushed; CI green on `main`
 
 ## pipeline-worker → `feat/pipeline` (`src/pipeline/**`, `tests/test_pipeline.py`, `tests/fixtures/**`)
 - [ ] `python -m src.pipeline ingest <pack> [--db] [--rebuild]` with skip/exit-2 re-run semantics (SPEC §2)
