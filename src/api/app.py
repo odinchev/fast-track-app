@@ -1,0 +1,152 @@
+"""FastAPI application factory (SPEC §8-§9). `uvicorn src.api.app:app`.
+
+Module map: `auth` (OIDC + sessions), `routes` (data routes), `evidence` (findings and drawer),
+`middleware` (trace, headers, CSRF), `deps` (RBAC), `sessions`, `roles`, `ratelimit`, `ask`, `db`.
+"""
+
+from __future__ import annotations
+
+import logging
+import re
+import secrets
+import sys
+from pathlib import Path
+from typing import Any
+
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import FileResponse, JSONResponse, Response
+from starlette.exceptions import HTTPException as StarletteHTTPException
+from starlette.middleware.sessions import SessionMiddleware
+
+from src.api import auth, routes
+from src.api.ask import load_engine
+from src.api.db import Database
+from src.api.middleware import (
+    ErrorBoundaryMiddleware,
+    RequestGuardMiddleware,
+    SecurityHeadersMiddleware,
+    TraceMiddleware,
+)
+from src.api.ratelimit import RateLimiter
+from src.api.roles import PROJECT_ROOT, load_role_map, resolve_path
+from src.contracts import ASK_RATE_LIMIT_PER_MINUTE, AskEngine, Settings
+
+ENGINE_TIMEOUT_SECONDS = 60.0  # outer bound on one Ask answer (LLM06)
+FRONTEND_DIST = PROJECT_ROOT / "frontend" / "dist"
+_ERROR_CODE = re.compile(r"^[a-z_]{1,40}$")
+_STATUS_CODES = {
+    400: "bad_request",
+    401: "unauthenticated",
+    403: "forbidden",
+    404: "not_found",
+    405: "method_not_allowed",
+    413: "payload_too_large",
+    429: "rate_limited",
+}
+
+
+def _configure_logging() -> None:
+    """One bare-message handler for TraceEvent lines; quiet the libraries that log URLs."""
+    ft = logging.getLogger("ft")
+    ft.setLevel(logging.INFO)
+    if not ft.handlers:
+        handler = logging.StreamHandler(sys.stdout)
+        handler.setFormatter(logging.Formatter("%(message)s"))
+        ft.addHandler(handler)
+    for noisy in ("httpx", "httpx2", "httpcore", "authlib"):
+        logging.getLogger(noisy).setLevel(logging.WARNING)
+    logging.getLogger("uvicorn.access").disabled = True  # we write our own request trace
+
+
+async def _http_error(_: Request, exc: Exception) -> JSONResponse:
+    if not isinstance(exc, StarletteHTTPException):
+        return JSONResponse({"error": "internal"}, status_code=500)
+    detail = exc.detail if isinstance(exc.detail, str) else ""
+    code = detail if _ERROR_CODE.match(detail) else _STATUS_CODES.get(exc.status_code, "error")
+    return JSONResponse({"error": code}, status_code=exc.status_code, headers=exc.headers)
+
+
+async def _validation_error(_: Request, __: Exception) -> JSONResponse:
+    # Never echo the input: FastAPI's default body repeats the submitted values.
+    return JSONResponse({"error": "invalid_request"}, status_code=422)
+
+
+def _register_spa(app: FastAPI, dist: Path) -> None:
+    """Serve the built UI with an SPA fallback. API and auth paths never fall through to it."""
+    root = dist.resolve()
+
+    @app.get("/{path:path}", include_in_schema=False)
+    async def spa(path: str) -> Response:
+        if path.startswith(("api/", "auth/")) or path in ("api", "auth") or not root.is_dir():
+            raise HTTPException(status_code=404, detail="not_found")
+        candidate = (root / path).resolve()
+        if path and candidate.is_file() and candidate.is_relative_to(root):
+            return FileResponse(candidate)
+        index = root / "index.html"
+        if not index.is_file():
+            raise HTTPException(status_code=404, detail="not_found")
+        return FileResponse(index, headers={"Cache-Control": "no-cache"})
+
+
+def create_app(
+    settings: Settings | None = None,
+    *,
+    ask_engine: AskEngine | None = None,
+    oidc_transport: Any | None = None,
+    frontend_dist: Path | None = None,
+) -> FastAPI:
+    """Build the app. Extra keyword arguments exist for tests: an in-process IdP transport and a
+    frontend directory."""
+    cfg = settings or Settings()
+    _configure_logging()
+    app = FastAPI(
+        title="Fast Track evidence layer",
+        docs_url=None,
+        redoc_url=None,
+        openapi_url=None,
+    )
+    db = Database(Path(cfg.db_path))
+    engine_cache: list[AskEngine] = [ask_engine] if ask_engine is not None else []
+
+    def engine_provider() -> AskEngine:
+        if not engine_cache:
+            engine_cache.append(load_engine(cfg))
+        return engine_cache[0]
+
+    app.state.settings = cfg
+    app.state.db = db
+    app.state.roles = load_role_map(resolve_path(cfg.role_map))
+    app.state.oauth = auth.build_oauth(cfg, oidc_transport)
+    app.state.ask_limiter = RateLimiter(ASK_RATE_LIMIT_PER_MINUTE)
+    app.state.engine_provider = engine_provider
+    app.state.engine_timeout = ENGINE_TIMEOUT_SECONDS
+    app.state.served_spans = {}  # session key -> (expiry, span ids shown as Ask evidence) (D-67)
+
+    app.add_exception_handler(StarletteHTTPException, _http_error)
+    app.add_exception_handler(RequestValidationError, _validation_error)
+    app.include_router(routes.router)
+    app.include_router(auth.router)
+    _register_spa(app, frontend_dist or FRONTEND_DIST)
+
+    # Innermost first. The login-state cookie is signed with FT_SESSION_SECRET (an ephemeral
+    # random key when unset, so a restart simply invalidates in-flight logins), scoped to /auth,
+    # short-lived and cleared after the callback. It is NOT the session cookie.
+    session_secret = cfg.session_secret.get_secret_value() or secrets.token_urlsafe(32)
+    app.add_middleware(
+        SessionMiddleware,
+        secret_key=session_secret,
+        session_cookie="ft_login",
+        max_age=600,
+        path="/auth",
+        same_site="lax",
+        https_only=cfg.app_base_url.lower().startswith("https://"),
+    )
+    app.add_middleware(RequestGuardMiddleware, base_url=cfg.app_base_url)
+    app.add_middleware(ErrorBoundaryMiddleware)
+    app.add_middleware(SecurityHeadersMiddleware)
+    app.add_middleware(TraceMiddleware, db=db)
+    return app
+
+
+app = create_app()

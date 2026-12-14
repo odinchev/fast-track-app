@@ -1,0 +1,325 @@
+"""Data routes (SPEC §8). Every route's role is fixed by its dependency, never by the client.
+
+| Route                          | Roles            |
+|--------------------------------|------------------|
+| GET  /healthz                  | none             |
+| GET  /api/me                   | all signed in    |
+| GET  /api/me/responses         | team_member      |
+| GET  /api/findings             | ceo, coach       |
+| GET  /api/spans/{id}/source    | ceo, coach       |
+| POST /api/ask                  | ceo, coach       |
+| GET  /api/runs/latest          | ceo, coach       |
+| GET  /api/quarantine           | ceo, coach       |
+
+No route accepts a person id: a team member's person comes from the session row only.
+"""
+
+from __future__ import annotations
+
+import functools
+import sqlite3
+import time
+
+import anyio
+from fastapi import APIRouter, HTTPException, Request
+from fastapi.concurrency import run_in_threadpool
+from fastapi.responses import JSONResponse
+from pydantic import ValidationError
+
+from src.api import ask as ask_wiring
+from src.api import evidence
+from src.api.db import Database
+from src.api.deps import Authenticated, Conn, EvidencePrincipal, TeamMemberPrincipal
+from src.api.middleware import MAX_BODY_BYTES, emit
+from src.contracts import (
+    EVIDENCE_ROLES,
+    AskAnswer,
+    AskEngine,
+    AskRequest,
+    AskStatus,
+    Disposition,
+    FindingOut,
+    MeOut,
+    MyResponseOut,
+    Principal,
+    QuarantineSummaryOut,
+    Role,
+    RunMetricsOut,
+    SourceDrawer,
+    SourceKind,
+    TraceEvent,
+    redact_phones,
+    utc_now_iso,
+)
+
+router = APIRouter()
+
+
+@router.get("/healthz")
+def healthz() -> dict[str, str]:
+    return {"status": "ok"}
+
+
+@router.get("/api/me", response_model=MeOut)
+def me(principal: Authenticated, conn: Conn) -> MeOut:
+    label: str | None = None
+    consent: bool | None = None
+    if principal.role is Role.TEAM_MEMBER:
+        row = conn.execute(
+            "SELECT display_label, consent_named_quotes FROM v_people_safe WHERE person_id = ?",
+            (principal.person_id,),
+        ).fetchone()
+        if row is not None:
+            label, consent = row["display_label"], bool(row["consent_named_quotes"])
+    return MeOut(
+        role=principal.role,
+        can_use_evidence=principal.role in EVIDENCE_ROLES,
+        display_label=label,
+        consent_named_quotes=consent,
+    )
+
+
+@router.get("/api/me/responses", response_model=list[MyResponseOut])
+def my_responses(principal: TeamMemberPrincipal, conn: Conn) -> list[MyResponseOut]:
+    # The person comes from the session row; this is the only place v_my_responses is filtered.
+    rows = conn.execute(
+        "SELECT question_id, question_text, question_topic, score, answer_text, sensitive"
+        " FROM v_my_responses WHERE person_id = ? ORDER BY question_id",
+        (principal.person_id,),
+    ).fetchall()
+    return [
+        MyResponseOut(
+            question_id=r["question_id"],
+            question_text=redact_phones(r["question_text"]),
+            topic=r["question_topic"],
+            score=r["score"],
+            answer_text=redact_phones(r["answer_text"]) if r["answer_text"] else None,
+            sensitive=bool(r["sensitive"]),
+        )
+        for r in rows
+    ]
+
+
+def _trace_id(request: Request) -> str:
+    trace = request.scope.get("ft_trace") or {}
+    return str(trace.get("request_id", ""))
+
+
+def _quote_rejected(request: Request, count: int, route: str) -> None:
+    if count:
+        emit(
+            TraceEvent(
+                event="quote_rejected",
+                ts=utc_now_iso(),
+                request_id=_trace_id(request),
+                route=route,
+                count=count,
+            )
+        )
+
+
+@router.get("/api/findings", response_model=list[FindingOut])
+def findings(request: Request, _: EvidencePrincipal, conn: Conn) -> list[FindingOut]:
+    served, stats = evidence.build_findings(conn)
+    _quote_rejected(request, stats.quotes_rejected, "/api/findings")
+    return served
+
+
+def _served_as_evidence(request: Request, conn: sqlite3.Connection, span_id: str) -> bool:
+    """Shown by Broken Links, or returned in an Ask answer to THIS session (D-67)."""
+    key = request.scope.get("ft_session_key")
+    entry = request.app.state.served_spans.get(key)
+    if entry is not None and entry[0] > time.monotonic() and span_id in entry[1]:
+        return True
+    served, _ = evidence.build_findings(conn)  # exactly what /api/findings serves
+    return any(q.span_id == span_id for f in served for q in (*f.leadership_quotes, *f.team_quotes))
+
+
+@router.get("/api/spans/{span_id}/source", response_model=SourceDrawer)
+def span_source(span_id: str, request: Request, _: EvidencePrincipal, conn: Conn) -> SourceDrawer:
+    if not evidence.is_span_id(span_id):
+        raise HTTPException(status_code=404, detail="not_found")
+    drawer = evidence.build_drawer(conn, span_id)
+    if drawer is None:
+        raise HTTPException(status_code=404, detail="not_found")
+    if drawer.source_kind is SourceKind.SURVEY_ANSWER and not _served_as_evidence(
+        request, conn, span_id
+    ):
+        # D-67: span ids are guessable, so a survey answer opens only if it was shown as evidence.
+        raise HTTPException(status_code=404, detail="not_found")
+    return drawer
+
+
+@router.get("/api/runs/latest", response_model=RunMetricsOut)
+def latest_run(_: EvidencePrincipal, conn: Conn) -> RunMetricsOut:
+    row = conn.execute(
+        "SELECT run_id, status, derive_status, started_at, wall_ms, first_finding_ms, cost_usd,"
+        " llm_calls, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens,"
+        " records_loaded, records_quarantined FROM ingest_runs"
+        " ORDER BY started_at DESC, run_id DESC LIMIT 1"
+    ).fetchone()
+    if row is None:
+        raise HTTPException(status_code=404, detail="not_found")
+    return RunMetricsOut(**{k: row[k] for k in row.keys()})  # noqa: SIM118 - sqlite3.Row iterates values
+
+
+@router.get("/api/quarantine", response_model=list[QuarantineSummaryOut])
+def quarantine(_: EvidencePrincipal, conn: Conn) -> list[QuarantineSummaryOut]:
+    groups = conn.execute(
+        "SELECT rule, disposition, COUNT(*) AS n FROM quarantine"
+        " GROUP BY rule, disposition ORDER BY n DESC, rule, disposition"
+    ).fetchall()
+    out: list[QuarantineSummaryOut] = []
+    for g in groups:
+        where = conn.execute(
+            "SELECT rel_path, locator FROM quarantine WHERE rule = ? AND disposition = ?"
+            " ORDER BY issue_id LIMIT 20",
+            (g["rule"], g["disposition"]),
+        ).fetchall()
+        # Locators are file name + position only; redact_phones guards against odd file names.
+        locators = [
+            redact_phones(f"{w['rel_path']} {w['locator']}" if w["locator"] else w["rel_path"])[
+                :160
+            ]
+            for w in where
+        ]
+        out.append(
+            QuarantineSummaryOut(
+                rule=g["rule"],
+                disposition=Disposition(g["disposition"]),
+                count=g["n"],
+                locators=locators,
+            )
+        )
+    return out
+
+
+# --------------------------------------------------------------------------- Ask
+
+
+async def _read_body(request: Request) -> bytes | None:
+    """The request body, or None when it exceeds the cap (also covers chunked uploads)."""
+    chunks: list[bytes] = []
+    size = 0
+    async for chunk in request.stream():
+        size += len(chunk)
+        if size > MAX_BODY_BYTES:
+            return None
+        chunks.append(chunk)
+    return b"".join(chunks)
+
+
+def _run_engine(
+    db: Database, engine: AskEngine, body: AskRequest, principal: Principal, request_id: str
+) -> AskAnswer:
+    """The engine gets its OWN connection, opened and closed in the worker thread. If the request
+    times out and the thread is abandoned, it can still finish its llm_calls/cost writes without
+    touching (or being cut off by the closing of) the request's connection."""
+    own = db.connect()
+    try:
+        return engine.answer(own, body, principal, request_id=request_id)
+    finally:
+        own.close()
+
+
+@router.post("/api/ask", response_model=AskAnswer)
+async def ask(
+    request: Request, principal: EvidencePrincipal, conn: Conn
+) -> AskAnswer | JSONResponse:
+    """Order matters: CSRF (middleware) -> session -> role -> rate limit -> body -> engine."""
+    request_id = _trace_id(request)
+    retry_after = request.app.state.ask_limiter.check(str(request.scope.get("ft_session_key")))
+    if retry_after is not None:
+        await run_in_threadpool(
+            ask_wiring.record_ask_request,
+            conn,
+            request_id=request_id,
+            role=principal.role,
+            status=AskStatus.RATE_LIMITED,
+        )
+        return JSONResponse(
+            {"error": "rate_limited"}, status_code=429, headers={"Retry-After": str(retry_after)}
+        )
+
+    raw = await _read_body(request)
+    if raw is None:
+        return JSONResponse({"error": "payload_too_large"}, status_code=413)
+    try:
+        body = AskRequest.model_validate_json(raw)
+    except ValidationError:  # never echo the submitted text, not even in the error body
+        return JSONResponse({"error": "invalid_request"}, status_code=422)
+
+    engine: AskEngine = request.app.state.engine_provider()
+    began = time.perf_counter()
+    try:
+        with anyio.fail_after(request.app.state.engine_timeout):
+            answer = await anyio.to_thread.run_sync(
+                functools.partial(
+                    _run_engine, request.app.state.db, engine, body, principal, request_id
+                ),
+                abandon_on_cancel=True,
+            )
+    except Exception as exc:  # noqa: BLE001 - the engine must not raise; fail closed if it does
+        emit(
+            TraceEvent(
+                event="error",
+                ts=utc_now_iso(),
+                request_id=request_id,
+                route="/api/ask",
+                stage="ask",
+                error_type=type(exc).__name__,
+            )
+        )
+        await run_in_threadpool(
+            ask_wiring.record_ask_request,
+            conn,
+            request_id=request_id,
+            role=principal.role,
+            status=AskStatus.ERROR,
+            question_chars=len(body.question),
+        )
+        return AskAnswer(
+            request_id=request_id,
+            status=AskStatus.ERROR,
+            sentences=[],
+            message="Something went wrong while answering. Please try again.",
+            steps=0,
+            cost_usd=0.0,
+            latency_ms=int((time.perf_counter() - began) * 1000),
+            cached=False,
+        )
+
+    answer, rejected = await run_in_threadpool(evidence.reverify_answer, conn, answer)
+    _quote_rejected(request, rejected, "/api/ask")
+    _remember_served(request, answer)
+    if answer.request_id != request_id:
+        answer = answer.model_copy(update={"request_id": request_id})
+    return answer
+
+
+MAX_TRACKED_SESSIONS = 1024
+MAX_SPANS_PER_SESSION = 2000
+
+
+def _remember_served(request: Request, answer: AskAnswer) -> None:
+    """Survey answers cited to this session may open in the drawer afterwards (D-67).
+
+    Entries live for the session TTL; expired and least-recently-used ones are evicted so that new
+    sessions are never refused. Logout removes the entry (see auth.logout).
+    """
+    key = request.scope.get("ft_session_key")
+    if key is None:
+        return
+    ttl = request.app.state.settings.session_ttl_minutes * 60
+    now = time.monotonic()
+    served: dict[str, tuple[float, set[str]]] = request.app.state.served_spans
+    for stale in [k for k, (exp, _) in served.items() if exp <= now]:
+        del served[stale]
+    _, bucket = served.pop(str(key), (0.0, set()))  # re-insert last: dict order = recency
+    for sentence in answer.sentences:
+        for citation in sentence.citations:
+            if len(bucket) < MAX_SPANS_PER_SESSION:
+                bucket.add(citation.span_id)
+    served[str(key)] = (now + ttl, bucket)
+    while len(served) > MAX_TRACKED_SESSIONS:
+        del served[next(iter(served))]

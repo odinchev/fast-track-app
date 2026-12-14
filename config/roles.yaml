@@ -1,0 +1,7 @@
+# Server-side e-mail -> role allowlist (D-31). Authorisation is decided here, never by the IdP:
+# an e-mail that is not listed gets 403 after a successful login and no session is created.
+# Roles: ceo | coach | team_member. Keys are compared lower-cased.
+roles:
+  ceo@example.com: ceo
+  coach@example.com: coach
+  member@example.com: team_member
