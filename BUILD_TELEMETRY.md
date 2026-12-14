@@ -15,6 +15,12 @@ answers or numbers from the real pack; counts and durations only.
 | 2026-12-14 | owasp-reviewer (Opus) | review PR #2 | 6.6 min, 30 tool calls | 189k tokens | changes required: 3 high, 4 medium, 6 low |
 | 2026-12-14 | auth-api-worker (Sonnet 5.5) | src/api + src/idp + PR #3 | 25.0 min, 69 tool calls | 252k tokens | 143 tests, CI green |
 | 2026-12-14 | owasp-reviewer (Opus) | review PR #3 | 8.3 min, 41 tool calls | 189k tokens | changes required: 1 high, 3 medium, 4 low |
+| 2026-12-14 | pipeline-worker (Sonnet 5.5) | PR #2 review fixes | n/a | n/a | 109 pipeline tests, CI green, merged |
+| 2026-12-14 | auth-api-worker (Sonnet 5.5) | PR #3 review round 1 fixes | n/a | n/a | 162 RBAC tests, CI green |
+| 2026-12-14 | ai-evals-worker (Sonnet 5.5) | src/ai + evals + PR #4 | n/a | n/a | offline gate green; live gate failed (judge) |
+| 2026-12-14 | owasp-reviewer (Opus) | review PR #4 + re-review PR #3 | n/a | n/a | PR #4: 2 high (18 items incl. orchestrator's); PR #3: 1 new medium |
+| 2026-12-14 | auth-api-worker (Sonnet 5.5) | PR #3 review round 2 fixes | 7.7 min, 12 tool calls | 295k tokens (cumulative) | 164 RBAC tests, 400 total, CI green, left open |
+| 2026-12-14 | ai-evals-worker (Sonnet 5.5) | PR #4 review round 1 fixes (18 items) | 17.5 min, 60 tool calls | 254k tokens | 61 AI tests, CI green; live gate: extraction F1 only |
 
 ## Harness catches (bad output stopped before review)
 | When | Gate | What it caught | Fixed by |
@@ -48,3 +54,4 @@ answers or numbers from the real pack; counts and durations only.
 | When | Pack | Stage | Cost USD | Wall time | Notes |
 |---|---|---|---|---|---|
 | 2026-12-14 | synthetic messy | live eval gate (derive + 7 Ask) | 0.123 | p50 2.3 s / p95 15.5 s per call | 38 calls: extract 6, analyze 6, synthesize 1, judge 7, ask 18 |
+| 2026-12-14 | synthetic messy | live eval gate, PR #4 round 1 fixes | 0.111 | p50 2.0 s / p95 9.5 s per call; 73 s wall | 36 calls; 6 findings published; only extraction F1 fails (0.59, kind disagreements; D-70) |
