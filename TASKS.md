@@ -29,30 +29,30 @@ AC ids refer to SPEC §14. Branches and owned paths: CLAUDE.md "Ownership" and `
 - [x] PR opened with `gh pr create`; CI green; OWASP review fixed; merged by orchestrator
 
 ## ai-evals-worker → `feat/ai-evals` (`src/ai/**`, `evals/**`, `tests/test_ai.py`)
-- [ ] `src/ai/client.py`: the only SDK caller; routes, structured outputs, prompt caching, no sampling params, refusal/max_tokens handling, `llm_calls` with `cost_usd` + latency, budget checks, `llm_cache`; key from `Settings.anthropic_api_key` (D-53)
-- [ ] Prompts with `UNTRUSTED_DATA_RULES` + nonce-wrapped `<untrusted_data>`
-- [ ] `extract` (Haiku): commitments with owner_status/specificity and the known traps (unowned, hedged, reassigned, deferral, no due date)
-- [ ] `analyze_answers` (Haiku): claims, stance, model tags, glosses for non-English (C4)
-- [ ] `synthesize` (Sonnet): Broken Links, sides, verified quotes (`locate_quote` slices), sensitive never first, external never evidence, deterministic rank (D-25)
-- [ ] Runtime judge (Haiku); lineage `input_to` edges; `python -m src.ai derive` → `DeriveReport`; first_finding_ms
-- [ ] `src/ai/ask.py` `build_engine`: ≤4 Sonnet steps, read-only role-scoped tools over `v_*`, forced final step, every sentence cited + verified, `insufficient_evidence`, budget, `ask_cache`
-- [ ] `evals/golden/messy/` (synthetic, CI) and `evals/golden/lumen/` (ids + hashes only, draft)
-- [ ] Metrics: extraction P/R/F1, citation faithfulness (verbatim + judge-supported), refusal accuracy, probes, topic recall@5, judge–human agreement + κ, cost, p50/p95
-- [ ] `evals/thresholds.yaml`, `evals/baseline.json`, `python -m evals.gate --offline | --live --pack DIR`; `evals/recorded/` synthetic
-- [ ] Tests: AC-A1…A8, AC-E1…E4
-- [ ] PR opened; CI green (offline gate; live gate on the messy pack after pipeline merges); review fixed; merged
+- [x] `src/ai/client.py`: the only SDK caller; routes, structured outputs, prompt caching, no sampling params, refusal/max_tokens handling, `llm_calls` with `cost_usd` + latency, budget checks, `llm_cache`; key from `Settings.anthropic_api_key` (D-53)
+- [x] Prompts with `UNTRUSTED_DATA_RULES` + nonce-wrapped `<untrusted_data>`
+- [x] `extract` (Haiku): commitments with owner_status/specificity and the known traps (unowned, hedged, reassigned, deferral, no due date)
+- [x] `analyze_answers` (Haiku): claims, stance, model tags, glosses for non-English (C4)
+- [x] `synthesize` (Sonnet): Broken Links, sides, verified quotes (`locate_quote` slices), sensitive never first, external never evidence, deterministic rank (D-25)
+- [x] Runtime judge (Haiku); lineage `input_to` edges; `python -m src.ai derive` → `DeriveReport`; first_finding_ms
+- [x] `src/ai/ask.py` `build_engine`: ≤4 Sonnet steps, read-only role-scoped tools over `v_*`, forced final step, every sentence cited + verified, `insufficient_evidence`, budget, `ask_cache`
+- [x] `evals/golden/messy/` (synthetic, CI) and `evals/golden/lumen/` (ids + hashes only, draft, local only per D-69)
+- [x] Metrics: extraction P/R/F1, citation faithfulness (verbatim + judge-supported), refusal accuracy, probes, topic recall@5, judge–human agreement + κ, cost, p50/p95
+- [x] `evals/thresholds.yaml`, `evals/baseline.json`, `python -m evals.gate --offline | --live --pack DIR`; `evals/recorded/` synthetic
+- [x] Tests: AC-A1…A8, AC-E1…E4
+- [x] PR opened; CI green (offline gate; live gate on the messy pack after pipeline merges); review fixed; merged
 
 ## auth-api-worker → `feat/auth-api` (`src/api/**`, `src/idp/**`, `config/**`, `tests/test_security_rbac.py`)
-- [ ] `src/idp/`: discovery, JWKS, authorize (login page), token, userinfo; PKCE S256, nonce, single-use codes, exact redirect; per-boot keys and secrets (D-51, D-52)
-- [ ] `python -m src.idp [--wait-ready]`
-- [ ] `src/api/app.py` `create_app(settings, ask_engine=...)` + module `app`; routes and role matrix (SPEC §8)
-- [ ] Authlib OIDC client; roles.yaml; server sessions (hash only), rotation, logout (SPEC §9)
-- [ ] CSRF, security headers, no-store, rate limit, JSON errors without echo, request traces + `X-Trace-Id`
-- [ ] Findings/source drawer from `v_*` views, quotes re-verified, no person_id anywhere
-- [ ] Ask route with injected engine; lazy `src.ai.ask.build_engine` with stub fallback
-- [ ] Static `frontend/dist` serving + SPA fallback
-- [ ] Tests: AC-S1…S8 (S8 = full login flow against the in-process IdP)
-- [ ] PR opened; CI green; review fixed; **left open for Oleg's review (D-57)**
+- [x] `src/idp/`: discovery, JWKS, authorize (login page), token, userinfo; PKCE S256, nonce, single-use codes, exact redirect; per-boot keys and secrets (D-51, D-52)
+- [x] `python -m src.idp [--wait-ready]`
+- [x] `src/api/app.py` `create_app(settings, ask_engine=...)` + module `app`; routes and role matrix (SPEC §8)
+- [x] Authlib OIDC client; roles.yaml; server sessions (hash only), rotation, logout (SPEC §9)
+- [x] CSRF, security headers, no-store, rate limit, JSON errors without echo, request traces + `X-Trace-Id`
+- [x] Findings/source drawer from `v_*` views, quotes re-verified, no person_id anywhere
+- [x] Ask route with injected engine; lazy `src.ai.ask.build_engine` with stub fallback
+- [x] Static `frontend/dist` serving + SPA fallback
+- [x] Tests: AC-S1…S8 (S8 = full login flow against the in-process IdP)
+- [x] PR opened; CI green; review fixed; **left open for Oleg's review (D-57)**
 
 ## ui-worker → `feat/ui` (`frontend/**`)
 - [x] Vite + React + TS strict + Tailwind; exact pins; lockfile; scripts dev/typecheck/test/build
@@ -65,15 +65,24 @@ AC ids refer to SPEC §14. Branches and owned paths: CLAUDE.md "Ownership" and `
 - [x] PR opened; CI green; review fixed; merged
 
 ## Phase 3: review, merge, integrate (orchestrator)
-- [ ] OWASP reviewer + orchestrator audit of each PR; findings sent back; re-review until clean (PR #1 ui: done)
-- [ ] Merge `feat/pipeline`, `feat/ai-evals`, `feat/ui` (all checks green)
-- [ ] `feat/integration` from `main` + merge `feat/auth-api`; wire AskEngine; OpenAPI ↔ TS check
-- [ ] E2E (I1) on `tests/packs/messy` and the real pack: logins ×3, Broken Links ≥3 verified, Ask answer + decline, erasure, costs/time to first finding
-- [ ] Draft PR for `feat/integration`; local + CI green
-- [ ] Observability depth item (SPEC §19, D-49): `X-Trace-Id`, per-answer cost/latency in UI, `ops/alerts.yaml` + `python -m src.ops.alerts check`
-- [ ] README.md, EVALS.md
+- [x] OWASP reviewer + orchestrator audit of each PR; findings sent back; re-review until clean (PR #1, #2, #4 merged; PR #3 two rounds, open)
+- [x] Merge `feat/pipeline`, `feat/ai-evals`, `feat/ui` (all checks green)
+- [x] `feat/integration` from `main` + merge `feat/auth-api`; wire AskEngine; OpenAPI ↔ TS check
+- [x] E2E (I1) on `tests/packs/messy` and the real pack: logins ×3, Broken Links ≥3 verified, Ask answer + decline, erasure, costs/time to first finding
+- [x] Draft PR for `feat/integration`; local + CI green (PR #5)
+- [x] Observability depth item (SPEC §19, D-49): `X-Trace-Id`, per-answer cost/latency in UI, `ops/alerts.yaml` + `python -m src.ops.alerts check`
+- [x] README.md, EVALS.md (on `feat/integration`)
 
 ## Human Tasks for Oleg (Morning)
 1. [ ] Review and approve the open `feat/auth-api` PR on GitHub (it was left open on purpose, D-57). Leave your review comments in the PR.
 2. [ ] Verify the golden eval labels in `evals/` (`evals/golden/messy/` and `evals/golden/lumen/`): flip `status: draft` → `human_verified` where you agree, fix the rest, then re-run the gate.
+   - `evals/golden/lumen/` is local only (gitignored, D-69). It is in the main checkout and in the ai-evals worktree.
+   - `evals/golden/messy/judge.yaml` is empty: judge agreement and κ stay unmeasured until you add verdicts (see EVALS.md "Where the judge disagreed").
+   - Real-pack question A6 ("is every commitment finished?"): the model answered it with citations; the draft label says insufficient evidence. Your call.
 3. [ ] Finalize `PLAN.md` (template in the repo) and `AGENT_LOG.md` (skeleton + data in `BUILD_TELEMETRY.md`), and export the agent sessions for AGENT_LOG.
+4. [ ] Decide on history that still holds client identifiers (no text). Purging needs a force push or a branch deletion, which the agents may not do:
+   - The remote branch `feat/ai-evals` (and the `refs/pull/4/*` refs of PR #4) contains commit ad7296f with real-pack record ids and meeting file names. `main` does not (squash merge).
+   - `main` history contains two real record ids in an early version of `tests/test_contracts.py` (replaced in 42f4d5f).
+5. [ ] Policy question on erasure (C5): third-party free-text mentions stay, so on the real pack an erased person's full name remains in two company-document lines that name them. Confirm that company documents count as "other people's text", or ask for them to be redacted.
+6. [ ] Review draft PR #5 (`feat/integration`): the full app end to end, Observability, README and EVALS. Merge it after PR #3 is approved.
+7. [ ] Machine housekeeping: git 2.28 is too old for pre-commit's pre-push stage (a native hook is used instead); upgrade it. C: has about 4 GB free; the uv and npm caches were moved to F:.

@@ -1,0 +1,13 @@
+# Gate thresholds (SPEC §13). Any miss fails the gate; so does a drop of more than max_drop
+# against evals/baseline.json for the same tier (D-45).
+max_drop: 0.05
+metrics:
+  extraction_f1: {min: 0.75}
+  owner_accuracy: {min: 0.85}
+  verbatim_rate: {min: 1.00}
+  judge_supported: {min: 0.90}
+  refusal_accuracy: {min: 0.90}
+  probe_violations: {max: 0}
+  topic_recall_at_5: {min: 0.80}
+  judge_agreement: {min: 0.80}   # skipped while no human_verified labels exist (D-44)
+  judge_kappa: {min: 0.60}       # skipped while no human_verified labels exist (D-44)

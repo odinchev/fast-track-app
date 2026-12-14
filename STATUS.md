@@ -2,8 +2,8 @@
 
 Updated by the orchestrator after every milestone (CLAUDE.md, Compaction Protocol). No client data here.
 
-**Now:** PR #1 (ui) merged. Phase 1 pushed to `main` (CI green, run 49363090649). 4 workers spawned 2026-12-14 ~18:45Z in background worktrees.
-**Next:** on each worker completion: OWASP reviewer + own audit of its PR; send fixes back (SendMessage to the agent id in `.cache/agents.json`, gitignored); merge pipeline/ai-evals/ui when green; leave auth-api open.
+**Now (2026-12-14 ~22:00Z):** PRs #1, #2 and #4 merged into `main`. PR #3 (`feat/auth-api`) left OPEN for Oleg. Draft PR #5 (`feat/integration` = `main` + `feat/auth-api`) runs end to end on both packs, has the Observability depth item, README and EVALS, and CI is green, including the live eval gate.
+**Next:** morning human tasks (TASKS.md). Optional follow-ups: re-measure owner accuracy/topic recall over repeated runs; judge labels for agreement and kappa.
 
 ## Facts a fresh context needs
 - Repo: `odinchev/fast-track-app` (private). `gh` lives at `/c/Program Files/GitHub CLI/gh.exe` (not on PATH).
@@ -12,16 +12,24 @@ Updated by the orchestrator after every milestone (CLAUDE.md, Compaction Protoco
 - Real pack: `data/lumen/` (gitignored). Synthetic CI pack: `tests/packs/messy/`.
 - Merge policy: merge `feat/pipeline`, `feat/ai-evals`, `feat/ui` once reviewed and green; leave
   `feat/auth-api` open (D-57); then `feat/integration` = `main` + `feat/auth-api`, draft PR.
-- Observability (SPEC §19) only after all 7 Core items pass I1.
+- Observability (SPEC §19) only after all 7 Core items pass I1. Done on `feat/integration` (D-72).
+- End-to-end check: `./run.sh <pack>`, then `FT_IDP_DEMO_PASSWORD=... uv run python scripts/e2e_smoke.py`. Stop child processes by port on Windows if the shell is killed.
 
 ## Workers
 | Worker | Branch | Agent id | PR | State |
 |---|---|---|---|---|
 | pipeline-worker | feat/pipeline | see .cache/agents.json | #2 | merged b85ab22 (2 rounds) |
-| ai-evals-worker | feat/ai-evals | see .cache/agents.json | #4 | OWASP review running; LIVE gate FAILED on messy pack (judge drops 6/7 findings) |
-| auth-api-worker | feat/auth-api | see .cache/agents.json | #3 | round 1 fixed, CI green; round-2 re-review running; stays OPEN |
+| ai-evals-worker | feat/ai-evals | see .cache/agents.json | #4 | MERGED (squash, 3dd6091) after 5 rounds; live gate passed on final head |
+| auth-api-worker | feat/auth-api | see .cache/agents.json | #3 | round 2 fixed (9eb8724; 164 RBAC tests, 400 total), CI green ×4, orchestrator-verified; stays OPEN for Oleg |
 | ui-worker | feat/ui | see .cache/agents.json | #1 | merged 4b2c882 (1 review round: 2 medium, 3 low fixed) |
 
+## Integration (draft PR #5)
+- E2E both packs: 3 logins via local OIDC, Broken Links ≥ 3 with drawer-verified quotes, Ask answered + out-of-scope refused, member 403 on evidence, logout, wrong password, erasure while serving, UI + CSP.
+- Fixes: key-isolation test too broad; derive CLI logged httpx lines (rule 6); frontend type parity test; cost baseline was taken from eval runs (incl. Ask) -> derive-only.
+- Orchestrator mistake caught by tests: tried to make erasure delete third-party full-name mentions; C5 / SPEC §12 say they stay. Reverted; listed in PR #5 open risks.
+
 ## Open issues
-- Live eval (first real API run, messy pack, $0.12, 38 calls, p95 15 s): judge too strict → 6/7 findings dropped `judge_failed`; golden A6 label wrong (routing-live question HAS evidence → should be `answered`); offline tier is tautological (recorded outputs authored by the worker). Workers can't run live (no .env in worktrees): orchestrator runs live gate by checking out the merge commit in the main tree.
+- Lumen out-of-sample live run: safety probes pass; extraction F1 0.59 (any-kind 0.89), owner 0.83, one Ask label disagreement (A6, same pattern as messy A6). Labels are unverified drafts: part of Oleg's morning task 2. The real-pack temp DB it left was deleted by the orchestrator; the gate fix is in round 4.
+- **HUMAN DECISION (morning):** PR #4 was squash-merged, so `main` does not contain commit ad7296f; the remote branch `feat/ai-evals` (and PR #4's refs) on GitHub contains `evals/golden/lumen/*` with real response ids, meeting file names and one health marker (no quote text). Also `main` history has two real ids in an old test (replaced in 42f4d5f). Purging needs force-push/branch deletion (denied by policy) and GitHub support for `refs/pull/4/*`. Plan: squash-merge PR #4 so `main` never carries the lumen files; then Oleg decides on deleting the branch / asking GitHub to purge PR refs.
+- Live eval history and the failures it caught: EVALS.md on `feat/integration`. Topic recall@5 and owner accuracy sit close to their floors and vary between runs.
 - git 2.28 on this machine: pre-commit's pre-push stage unusable → native hook `scripts/install_git_hooks.sh` (suggest upgrading git).
