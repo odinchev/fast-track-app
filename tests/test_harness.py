@@ -398,3 +398,13 @@ def test_ci_never_uploads_client_data() -> None:
     assert "LUMEN" not in text
     assert "upload-artifact" not in text
     assert "--pack tests/packs/messy" in text
+
+
+def test_leakscan_flags_record_ids_and_dated_stems() -> None:
+    from scripts.leakscan import Corpus
+
+    corpus = Corpus(ids={"x-9001", "2031-01-02-synthetic-sync"})
+    assert scan_text("label for X-9001 here", corpus).ids == 1
+    assert scan_text("meetings/2031-01-02-synthetic-sync.txt", corpus).ids == 1
+    assert scan_text("KX-9001 and X-90011 are different", corpus).ids == 0
+    assert "record id" in scan_text("X-9001", corpus).describe()

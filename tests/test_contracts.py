@@ -403,8 +403,8 @@ def test_trace_event_refuses_free_text() -> None:
     for bad in (
         {"outcome": "the drivers are exhausted"},  # free text
         {"stage": "call_07700900123"},  # phone-like digits
-        {"request_id": "R-0205"},  # not an opaque id
-        {"person_id": "P-001"},  # unknown field
+        {"request_id": "R-901"},  # not an opaque id
+        {"person_id": "P-901"},  # unknown field
     ):
         with pytest.raises(ValidationError):
             TraceEvent.model_validate({"event": "ask", "ts": utc_now_iso(), **bad})
