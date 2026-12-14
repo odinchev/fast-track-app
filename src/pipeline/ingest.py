@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 import sqlite3
 import time
@@ -20,6 +21,8 @@ from pathlib import Path
 from typing import Any
 
 from src.contracts import (
+    MAX_JSON_DEPTH,
+    MAX_PACK_FILE_BYTES,
     Disposition,
     FileKind,
     QuarantineRule,
@@ -60,7 +63,19 @@ _ANSWERS_NAME = re.compile(r"^survey_answers.*\.csv$", re.IGNORECASE)
 _YES = frozenset({"yes", "y", "true", "1"})
 _NO = frozenset({"no", "n", "false", "0"})
 
-_LEADERSHIP_TEAM = re.compile(r"\b(?:leadership|executive|executives|management|slt|c-?suite)\b")
+_LEADERSHIP_TEAMS = frozenset(
+    {
+        "leadership",
+        "leadership team",
+        "senior leadership",
+        "executive",
+        "executive team",
+        "management team",
+        "slt",
+        "c-suite",
+        "exec",
+    }
+)
 _LEADERSHIP_ROLE = re.compile(
     r"\b(?:chief|ceo|coo|cfo|cto|cio|cmo|cpo|cso|cro|chro|vp|vice president|director|head of"
     r"|founder|co-?founder|president)\b"
@@ -122,11 +137,11 @@ def norm_name(value: str) -> str:
 
 
 def slug(value: str, default: str) -> str:
-    return _SLUG_BAD.sub("-", value).strip("-") or default
+    return _SLUG_BAD.sub("-", redact_phones(value)).strip("-") or default
 
 
 def topic_slug(value: str) -> str:
-    return _TOPIC_BAD.sub("-", value.strip().casefold()).strip("-") or "general"
+    return _TOPIC_BAD.sub("-", redact_phones(value).strip().casefold()).strip("-") or "general"
 
 
 def detect_lang(text: str) -> str:
@@ -167,8 +182,36 @@ def parse_meeting_date(value: str) -> str | None:
     return None
 
 
+def _pointer_part(part: str | int) -> str:
+    """RFC 6901 escaping, then percent-encoding of '%', '#', whitespace and control characters
+    so the pointer is a valid span locator (a company.json key may hold any character)."""
+    text = str(part).replace("~", "~0").replace("/", "~1")
+    out: list[str] = []
+    for ch in text:
+        if ch in "%#" or ch.isspace() or not ch.isprintable():
+            out.append("".join(f"%{b:02X}" for b in ch.encode("utf-8")))
+        else:
+            out.append(ch)
+    return "".join(out)
+
+
 def json_pointer(parts: list[str | int]) -> str:
-    return "/" + "/".join(str(p).replace("~", "~0").replace("/", "~1") for p in parts)
+    return "/" + "/".join(_pointer_part(p) for p in parts)
+
+
+def json_depth(node: Any) -> int:
+    """Nesting depth, computed without recursion."""
+    deepest = 0
+    stack: list[tuple[Any, int]] = [(node, 1)]
+    while stack:
+        item, depth = stack.pop()
+        if isinstance(item, dict):
+            deepest = max(deepest, depth)
+            stack.extend((v, depth + 1) for v in item.values())
+        elif isinstance(item, list):
+            deepest = max(deepest, depth)
+            stack.extend((v, depth + 1) for v in item)
+    return deepest
 
 
 @dataclass(slots=True)
@@ -177,7 +220,9 @@ class PackFile:
     path: Path
     kind: FileKind
     data: bytes
-    sha256: str
+    sha256: str | None
+    skip: str | None = None  # "symlink" | "too_large": never read
+    size: int = 0
 
 
 @dataclass(slots=True)
@@ -223,15 +268,32 @@ class IngestSummary:
 # ----------------------------------------------------------------------------- discovery
 
 
-def _iter_pack_paths(pack: Path) -> list[tuple[str, Path]]:
-    found: list[tuple[str, Path]] = []
-    for path in sorted(pack.rglob("*")):
-        if not path.is_file():
-            continue
-        rel_parts = path.relative_to(pack).parts
-        if any(part.startswith(".") for part in rel_parts):
-            continue
-        found.append(("/".join(rel_parts), path))
+def _iter_pack_paths(pack: Path) -> list[tuple[str, Path, str | None]]:
+    """(rel path, path, skip reason). Symlinks and paths resolving outside the pack are
+    listed but flagged: they are never read (D-65). Directories are not followed."""
+    root = pack.resolve()
+    found: list[tuple[str, Path, str | None]] = []
+    for dirpath, dirnames, filenames in os.walk(pack, followlinks=False):
+        base = Path(dirpath)
+        dirnames[:] = sorted(d for d in dirnames if not d.startswith("."))
+        for d in list(dirnames):
+            if (base / d).is_symlink():
+                dirnames.remove(d)
+                found.append(((base / d).relative_to(pack).as_posix(), base / d, "symlink"))
+        for name in sorted(filenames):
+            if name.startswith("."):
+                continue
+            path = base / name
+            rel = path.relative_to(pack).as_posix()
+            skip: str | None = None
+            if path.is_symlink() or not path.resolve().is_relative_to(root):
+                skip = "symlink"
+            elif not path.is_file():
+                continue
+            elif path.stat().st_size > MAX_PACK_FILE_BYTES:
+                skip = "too_large"
+            found.append((rel, path, skip))
+    found.sort(key=lambda item: item[0])
     return found
 
 
@@ -282,10 +344,23 @@ def classify(rel_path: str, data: bytes) -> FileKind:
 
 def discover(pack: Path) -> list[PackFile]:
     files: list[PackFile] = []
-    for rel, path in _iter_pack_paths(pack):
+    for rel, path, skip in _iter_pack_paths(pack):
+        if skip is not None:
+            size = 0 if skip == "symlink" else path.stat().st_size
+            kind = FileKind.UNKNOWN if skip == "symlink" else classify(rel, b"")
+            files.append(PackFile(rel, path, kind, b"", None, skip, size))
+            continue
         data = path.read_bytes()
         files.append(
-            PackFile(rel, path, classify(rel, data), data, hashlib.sha256(data).hexdigest())
+            PackFile(
+                rel,
+                path,
+                classify(rel, data),
+                data,
+                hashlib.sha256(data).hexdigest(),
+                None,
+                len(data),
+            )
         )
     return files
 
@@ -293,8 +368,12 @@ def discover(pack: Path) -> list[PackFile]:
 def pack_fingerprint(pack: Path) -> tuple[str, str]:
     """(content fingerprint, resolved-path hash): identifies 'the same pack' (SPEC section 2)."""
     digest = hashlib.sha256()
-    for rel, path in _iter_pack_paths(pack):
-        digest.update(f"{rel}\0{hashlib.sha256(path.read_bytes()).hexdigest()}\n".encode())
+    for rel, path, skip in _iter_pack_paths(pack):
+        if skip is None:
+            token = hashlib.sha256(path.read_bytes()).hexdigest()
+        else:
+            token = f"skip:{skip}:{0 if skip == 'symlink' else path.stat().st_size}"
+        digest.update(f"{rel}\0{token}\n".encode())
     path_hash = hashlib.sha256(str(pack.resolve()).encode()).hexdigest()
     return digest.hexdigest(), path_hash
 
@@ -370,7 +449,7 @@ class _Loader:
                 pf.rel_path,
                 pf.kind.value,
                 pf.sha256,
-                len(pf.data),
+                pf.size,
                 int(had_bom),
                 decoded.newline if decoded else "none",
                 utc_now_iso(),
@@ -611,7 +690,10 @@ class _Loader:
         file_id, decoded = prepared
         try:
             doc = json.loads(decoded.text)
-        except ValueError:
+            too_deep = json_depth(doc) > MAX_JSON_DEPTH
+        except (ValueError, RecursionError):
+            doc, too_deep = None, True
+        if too_deep:
             self.quarantine(
                 QuarantineRule.JSON_INVALID,
                 Disposition.REJECTED,
@@ -675,7 +757,7 @@ class _Loader:
                     self.conn.execute(
                         "INSERT INTO company (company_id, name, record_id)"
                         " VALUES ('company', ?, ?)",
-                        (text.strip(), record_id),
+                        (redact_phones(text.strip()), record_id),
                     )
                 continue
             if not text.strip():
@@ -746,6 +828,7 @@ class _Loader:
                     rec,
                     QuarantineRule.PEOPLE_MISSING_FIELD,
                     "empty=" + ",".join(empty),
+                    subject=person_id or None,
                 )
                 continue
             record_id = self.csv_row(pf, file_id, rec, status="loaded", subject=person_id)
@@ -815,10 +898,10 @@ class _Loader:
                 )
         self._pending_managers.clear()
         rows = self.conn.execute("SELECT person_id, team_key, role_key FROM people").fetchall()
-        by_team = any(r["team_key"] and _LEADERSHIP_TEAM.search(r["team_key"]) for r in rows)
+        by_team = any(r["team_key"] in _LEADERSHIP_TEAMS for r in rows)
         for r in rows:
             if by_team:
-                lead = bool(r["team_key"] and _LEADERSHIP_TEAM.search(r["team_key"]))
+                lead = r["team_key"] in _LEADERSHIP_TEAMS
             else:
                 lead = bool(_LEADERSHIP_ROLE.search(r["role_key"]))
             self.people[r["person_id"]].leadership = lead
@@ -829,9 +912,7 @@ class _Loader:
 
     def _subject_from_cell(self, rec: CsvRecord, idx: int) -> str | None:
         if idx < len(rec.fields):
-            value = rec.fields[idx].value.strip()
-            if value in self.people:
-                return value
+            return rec.fields[idx].value.strip() or None
         return None
 
     # ------------------------------------------------------------------ survey_questions.csv
@@ -881,7 +962,7 @@ class _Loader:
             self.conn.execute(
                 "INSERT INTO survey_questions (question_id, text, topic, record_id)"
                 " VALUES (?, ?, ?, ?)",
-                (qid, text.strip(), topic_slug(topic), record_id),
+                (qid, redact_phones(text.strip()), topic_slug(topic), record_id),
             )
             seq += 1
             idx = cols["text"]
@@ -949,10 +1030,15 @@ class _Loader:
                 person_id = vals[cols["person_id"]].strip()
                 question_id = vals[cols["question_id"]].strip()
                 score_raw = vals[cols["score"]].strip()
-                subject = person_id if person_id in self.people else None
-                if subject is None:
+                subject = person_id or None  # the erasure seed, whatever the row's fate
+                if person_id not in self.people:
                     self.reject_row(
-                        pf, file_id, rec, QuarantineRule.SURVEY_UNKNOWN_PERSON, "column=person_id"
+                        pf,
+                        file_id,
+                        rec,
+                        QuarantineRule.SURVEY_UNKNOWN_PERSON,
+                        "column=person_id",
+                        subject=subject,
                     )
                     continue
                 if question_id not in self.question_ids:
@@ -1118,7 +1204,9 @@ class _Loader:
                 return found
             if ambiguous:
                 return None
-        for pool, tokens in ((everyone, False), (everyone, True)):
+        for pool, tokens in (
+            (everyone, False),
+        ):  # D-09: first/last names count among attendees only
             found, ambiguous = tier(pool, tokens=tokens)
             if found:
                 return found
@@ -1180,7 +1268,7 @@ class _Loader:
         self.meeting_ids.add(meeting_id)
         self.conn.execute(
             "INSERT INTO meetings (meeting_id, file_id, title, meeting_date) VALUES (?, ?, ?, ?)",
-            (meeting_id, file_id, title, meeting_date),
+            (meeting_id, file_id, redact_phones(title), meeting_date),
         )
         self.n_meetings += 1
 
@@ -1466,7 +1554,7 @@ class _Loader:
         self.conn.execute(
             "INSERT INTO documents (doc_id, file_id, title, doc_kind, trust)"
             " VALUES (?, ?, ?, ?, ?)",
-            (doc_id, file_id, title, doc_kind, trust.value),
+            (doc_id, file_id, redact_phones(title), doc_kind, trust.value),
         )
         self.n_docs += 1
         if external:
@@ -1515,11 +1603,18 @@ class _Loader:
             (self.run_id, self.pack.resolve().name or "pack", self.started_at),
         )
         by_kind: dict[FileKind, list[PackFile]] = defaultdict(list)
+        skipped = [pf for pf in files if pf.skip is not None]
         for pf in files:
-            by_kind[pf.kind].append(pf)
+            if pf.skip is None:
+                by_kind[pf.kind].append(pf)
 
         for pf in by_kind[FileKind.UNKNOWN]:
             self.reject_file(pf, QuarantineRule.FILE_UNKNOWN, "kind=unknown")
+        for pf in skipped:
+            if pf.skip == "too_large":
+                self.reject_file(pf, QuarantineRule.FILE_TOO_LARGE, "over_limit=1")
+            else:
+                self.reject_file(pf, QuarantineRule.FILE_UNKNOWN, "kind=unknown")
         for pf in by_kind[FileKind.COMPANY]:
             self.load_company(pf)
         for pf in by_kind[FileKind.PEOPLE]:

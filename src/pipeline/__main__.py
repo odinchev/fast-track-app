@@ -94,9 +94,15 @@ def _cmd_erase(args: argparse.Namespace) -> int:
 
 def main(argv: list[str] | None = None) -> int:
     args = _parser().parse_args(argv)
-    if args.command == "ingest":
-        return _cmd_ingest(args)
-    return _cmd_erase(args)
+    try:
+        if args.command == "ingest":
+            return _cmd_ingest(args)
+        return _cmd_erase(args)
+    except Exception as exc:  # noqa: BLE001 - str(exc) can hold customer text: never print it
+        _emit({"status": "error", "error": "internal"})
+        line = TraceEvent(event="error", ts=utc_now_iso(), error_type=type(exc).__name__)
+        print(line.to_log(), file=sys.stderr)
+        return runner.EXIT_FAILED
 
 
 if __name__ == "__main__":

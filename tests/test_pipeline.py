@@ -21,6 +21,8 @@ from typing import Any, cast
 import pytest
 
 from src.contracts import (
+    MAX_JSON_DEPTH,
+    MAX_PACK_FILE_BYTES,
     PHONE_REDACTION,
     Disposition,
     QuarantineRule,
@@ -230,6 +232,7 @@ EXPECTED_DISPOSITION: dict[QuarantineRule, Disposition] = {
     QuarantineRule.FILE_UNKNOWN: Disposition.REJECTED,
     QuarantineRule.FILE_ENCODING: Disposition.REJECTED,
     QuarantineRule.FILE_EMPTY: Disposition.REJECTED,
+    QuarantineRule.FILE_TOO_LARGE: Disposition.REJECTED,
     QuarantineRule.CSV_MALFORMED: Disposition.REJECTED,
     QuarantineRule.CSV_MISSING_COLUMN: Disposition.REJECTED,
     QuarantineRule.CSV_EXTRA_COLUMN: Disposition.WARNED,
@@ -264,6 +267,7 @@ EXTRA_RULE_PACKS: dict[QuarantineRule, dict[str, str | bytes | None]] = {
     QuarantineRule.FILE_MISSING: {"survey_answers.csv": None},
     QuarantineRule.FILE_ENCODING: {"meetings/2026-02-01-bad.txt": b"MEETING: x\n\xff\xfe\x00bad\n"},
     QuarantineRule.FILE_EMPTY: {"docs/empty.md": b""},
+    QuarantineRule.FILE_TOO_LARGE: {"docs/huge.md": b"x" * (MAX_PACK_FILE_BYTES + 1)},
     QuarantineRule.CSV_MALFORMED: {"survey_questions.csv": 'question_id,text\nQ-1,"open\n'},
     QuarantineRule.CSV_MISSING_COLUMN: {"survey_questions_b.csv": "question_id,topic\nQ-9,x\n"},
     QuarantineRule.CSV_EXTRA_COLUMN: {
@@ -1172,7 +1176,7 @@ def test_p8_leadership_falls_back_to_role_titles(tmp_path: Path) -> None:
 def test_p8_team_name_wins_over_role_titles(tmp_path: Path) -> None:
     people = (
         "person_id,name,role,team,consent_named_quotes\n"
-        "P-1,Alba Rowe,Founder,Management,yes\n"
+        "P-1,Alba Rowe,Founder,Management Team,yes\n"
         "P-2,Bram Tully,Director of Ops,Ops,yes\n"
         "P-3,Cleo Ward,Courier,Ops,yes\n"
     )
@@ -1274,7 +1278,7 @@ def test_subject_person_id_is_the_erasure_seed(messy: sqlite3.Connection) -> Non
         messy.execute(
             "SELECT subject_person_id FROM raw_records WHERE record_id = ?", (unknown["record_id"],)
         ).fetchone()[0]
-        is None
+        == "K-99"  # the erasure seed even for an unknown person (D-64)
     )
 
 
@@ -1576,7 +1580,7 @@ def test_p9_failed_verification_exits_4_and_audits_failed(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     db_path, _ = erasable
-    monkeypatch.setattr(erase_mod, "_verify", lambda *a, **k: ["closure_node_remains"])
+    monkeypatch.setattr(erase_mod, "_verify", lambda *a, **k: (["closure_node_remains"], "passed"))
     assert main(["erase", "K-06", "--db", str(db_path), "--yes", "--no-rederive"]) == 4
     out = json.loads(capsys.readouterr().out)
     assert out["status"] == "verification_failed"
@@ -1665,17 +1669,14 @@ def test_p9_erase_via_unresolved_name_hint(
         == "Bram"
     )
     conn.close()
-    # the hint is a first name only: it does not match the full name, so it survives
+    # D-64: the hint is the first-name token of the erased person, so it is erased too
     assert main(["erase", "P-2", "--db", str(db_path), "--yes", "--no-rederive"]) == 0
     capsys.readouterr()
     conn = open_db(db_path)
-    assert (
-        conn.execute("SELECT COUNT(*) FROM raw_records WHERE subject_hint IS NOT NULL").fetchone()[
-            0
-        ]
-        == 1
-    )
+    count = conn.execute("SELECT COUNT(*) FROM raw_records WHERE subject_hint IS NOT NULL")
+    assert count.fetchone()[0] == 0
     conn.close()
+    assert b"Ambiguous speaker" not in _db_bytes(db_path)
 
 
 def test_p9_full_name_hint_records_are_erased(tmp_path: Path) -> None:
@@ -1833,3 +1834,323 @@ def test_p11_real_pack_erasure_round_trip(pack_dir: Path, tmp_path: Path) -> Non
     after = open_db(tmp_path / "real.db")
     assert after.execute("SELECT COUNT(*) FROM v_lineage_orphans").fetchone()[0] == 0
     assert after.execute("SELECT verification FROM erasure_audit").fetchone()[0] == "passed"
+
+
+# ----------------------------------------------------------------------------- PR #2 review
+
+
+def _erase(db_path: Path, pid: str) -> int:
+    return main(["erase", pid, "--db", str(db_path), "--yes", "--no-rederive"])
+
+
+@pytest.mark.parametrize(
+    ("pid", "gone"),
+    [
+        ("K-25", [b"Nadia Ferreira"]),  # seven fields: rejected row, never a people row
+        ("K-26", [b"Ortega, Sam", b"Sales would like a say"]),  # rejected row + unknown speaker
+        ("K-99", [b"Someone who is not on the people list"]),  # known only from a rejected answer
+    ],
+)
+def test_p9_people_known_only_from_rejected_rows_can_be_erased(
+    pid: str, gone: list[bytes], messy_pack_dir: Path, tmp_path: Path
+) -> None:
+    db_path = tmp_path / "r.db"
+    build_database(messy_pack_dir, db_path)
+    assert any(needle in _db_bytes(db_path) for needle in gone)
+    assert _erase(db_path, pid) == 0
+    data = _db_bytes(db_path)
+    for needle in gone:
+        assert needle not in data
+    conn = open_db(db_path)
+    assert (
+        conn.execute(
+            "SELECT COUNT(*) FROM raw_records WHERE subject_person_id = ?", (pid,)
+        ).fetchone()[0]
+        == 0
+    )
+    assert conn.execute("SELECT verification FROM erasure_audit").fetchone()[0] == "passed"
+    assert conn.execute("SELECT COUNT(*) FROM v_lineage_orphans").fetchone()[0] == 0
+    assert _erase(db_path, pid) == 3  # nothing left to erase
+
+
+def test_p9_reversed_name_hint_is_erased(messy_pack_dir: Path, tmp_path: Path) -> None:
+    db_path = tmp_path / "r.db"
+    build_database(messy_pack_dir, db_path)
+    conn = open_db(db_path)
+    assert (
+        conn.execute(
+            "SELECT COUNT(*) FROM raw_records WHERE subject_hint = 'Sam Ortega'"
+        ).fetchone()[0]
+        == 1
+    )
+    conn.close()
+    assert _erase(db_path, "K-26") == 0
+    conn = open_db(db_path)
+    assert (
+        conn.execute("SELECT COUNT(*) FROM raw_records WHERE subject_hint IS NOT NULL").fetchone()[
+            0
+        ]
+        == 0
+    )
+
+
+def test_p9_erasure_marks_the_pack_as_erased_but_ingest_still_skips(
+    messy_pack_dir: Path, tmp_path: Path
+) -> None:
+    db_path = tmp_path / "r.db"
+    build_database(messy_pack_dir, db_path)
+    assert _erase(db_path, "K-08") == 0
+    meta = dict(open_db(db_path).execute("SELECT key, value FROM schema_meta").fetchall())
+    assert meta["pack_fingerprint"] == "erased"
+    assert main(["ingest", str(messy_pack_dir), "--db", str(db_path)]) == 0
+    other = write_pack(tmp_path / "other", good_files())
+    assert main(["ingest", str(other), "--db", str(db_path)]) == 2
+
+
+def test_p9_session_row_of_the_erased_person_goes(erasable: tuple[Path, dict[str, Any]]) -> None:
+    db_path, _ = erasable
+    conn = open_db(db_path)
+    conn.execute(
+        "INSERT INTO sessions (session_hash, role, person_id, created_at, expires_at)"
+        " VALUES ('h1', 'team_member', 'K-06', '2026-01-01T00:00:00.000Z', '2026-01-02T00:00:00.000Z')"  # noqa: E501
+    )
+    conn.commit()
+    conn.close()
+    assert _erase(db_path, "K-06") == 0
+    conn = open_db(db_path)
+    assert conn.execute("SELECT COUNT(*) FROM sessions").fetchone()[0] == 0
+    rows = json.loads(conn.execute("SELECT rows_deleted FROM erasure_audit").fetchone()[0])
+    assert rows["sessions"] == 1
+
+
+def test_p9_verification_fails_while_a_reader_blocks_the_wal_truncate(
+    erasable: tuple[Path, dict[str, Any]], capsys: pytest.CaptureFixture[str]
+) -> None:
+    db_path, _ = erasable
+    reader = open_db(db_path)
+    reader.execute("BEGIN")
+    reader.execute("SELECT COUNT(*) FROM people").fetchone()
+    try:
+        code = _erase(db_path, "K-06")
+    finally:
+        reader.rollback()
+        reader.close()
+    out = json.loads(capsys.readouterr().out)
+    assert code == 4
+    assert "wal_not_truncated" in out["failed_checks"]
+    assert "stop the server" in out["operator_note"]
+
+
+def test_p9_id_byte_check_is_reported_skipped_when_a_longer_id_exists(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    people = good_files()["people.csv"]
+    assert isinstance(people, str)
+    people += "P-40,Fay Gold,Courier,Ops,P-1,yes\n"
+    pack = write_pack(tmp_path / "pack", {**good_files(), "people.csv": people})
+    db_path = tmp_path / "s.db"
+    build_database(pack, db_path)
+    assert _erase(db_path, "P-4") == 0
+    assert json.loads(capsys.readouterr().out)["id_byte_check"] == "skipped"
+    assert _erase(db_path, "P-40") == 0
+    assert json.loads(capsys.readouterr().out)["id_byte_check"] == "passed"
+
+
+def test_p9_rederive_has_a_timeout(
+    erasable: tuple[Path, dict[str, Any]],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    db_path, _ = erasable
+    seen: dict[str, Any] = {}
+
+    def fake_run(cmd: list[str], **kwargs: Any) -> None:
+        seen.update(kwargs)
+        raise subprocess.TimeoutExpired(cmd, kwargs["timeout"])
+
+    monkeypatch.setattr(erase_mod, "derive_available", lambda: True)
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    assert main(["erase", "K-06", "--db", str(db_path), "--yes"]) == 0
+    assert seen["timeout"] == 900
+    assert json.loads(capsys.readouterr().out)["rederive"] == "failed"
+
+
+# clean-zone phones (D-19, D-66)
+
+PHONE = "07700 900123"
+
+
+def _text_columns_of_views(conn: sqlite3.Connection) -> list[tuple[str, str]]:
+    found: list[tuple[str, str]] = []
+    for (view,) in conn.execute("SELECT name FROM sqlite_master WHERE type = 'view'").fetchall():
+        for row in conn.execute(f'SELECT * FROM "{view}"'):  # noqa: S608
+            for key in row.keys():  # noqa: SIM118
+                if isinstance(row[key], str):
+                    found.append((view, row[key]))
+    return found
+
+
+def test_p6_phones_in_clean_zone_columns_never_reach_a_view(tmp_path: Path) -> None:
+    files = good_files()
+    files["survey_questions.csv"] = (
+        f"question_id,text,topic\nQ-1,Call {PHONE} if unclear?,call-{PHONE.replace(' ', '-')}\n"
+        "Q-2,Is your workload manageable?,workload\n"
+    )
+    files["meetings/2026-01-05-ops-sync.txt"] = (
+        f"MEETING: Ops sync {PHONE}\nDATE: 5 January 2026\nATTENDEES: Alba Rowe (Chief Executive)\n\n"  # noqa: E501
+        "[09:00] Alba Rowe: Hello team.\n"
+    )
+    files["docs/q1_plan.md"] = f"# Plan {PHONE}\n\nEach plan has an owner.\n"
+    files["company.json"] = f'{{"name": "Example {PHONE} Ltd", "strategy": ["Win."]}}'
+    conn, _ = build(write_pack(tmp_path / "pack", files), tmp_path)
+    cells = _text_columns_of_views(conn)
+    assert cells
+    for view, value in cells:
+        assert find_phone_spans(value) == [], view
+    for sql in (
+        "SELECT text FROM survey_questions",
+        "SELECT title FROM meetings",
+        "SELECT title FROM documents",
+        "SELECT name FROM company",
+        "SELECT topic FROM survey_questions",
+        "SELECT meeting_id FROM meetings",
+    ):
+        for (value,) in conn.execute(sql):
+            assert find_phone_spans(value) == [], sql
+    assert PHONE_REDACTION in conn.execute("SELECT title FROM meetings").fetchone()[0]
+
+
+def test_p6_every_view_of_the_messy_pack_is_phone_free(messy: sqlite3.Connection) -> None:
+    for view, value in _text_columns_of_views(messy):
+        assert find_phone_spans(value) == [], view
+
+
+# exceptions and odd input (D-65)
+
+
+def test_company_json_keys_with_spaces_and_hashes_get_valid_locators(tmp_path: Path) -> None:
+    company = '{"name": "X Ltd", "key with space": ["one"], "a#b": "two", "100%": "three", "a/b~c": "four"}'  # noqa: E501
+    conn, summary = small(tmp_path, **{"company.json": company})
+    assert summary.status == "succeeded"
+    locators = [
+        r[0] for r in conn.execute("SELECT locator FROM raw_records WHERE locator LIKE 'json:%'")
+    ]
+    assert "json:/key%20with%20space/0" in locators
+    assert "json:/a%23b" in locators
+    assert "json:/100%25" in locators
+    assert "json:/a~1b~0c" in locators
+    for loc in locators:
+        assert not re.search(r"[\s#]", loc)
+        span = conn.execute(
+            "SELECT 1 FROM spans WHERE span_id = ?", (make_span_id("company.json", loc),)
+        ).fetchone()
+        assert span is not None or loc == "json:/name"
+    assert _all_spans_exact(conn) > 0
+
+
+def test_deep_json_is_json_invalid_not_a_crash(tmp_path: Path) -> None:
+    deep = "[" * (MAX_JSON_DEPTH + 5) + "]" * (MAX_JSON_DEPTH + 5)
+    conn, _ = small(tmp_path, **{"company.json": f'{{"name": "X", "strategy": {deep}}}'})
+    assert [r["reason"] for r in rule_rows(conn, QuarantineRule.JSON_INVALID)] == ["parse_error=1"]
+    conn2, _ = small(tmp_path / "b", **{"company.json": "[" * 200000})
+    assert len(rule_rows(conn2, QuarantineRule.JSON_INVALID)) == 1
+    ok = "[" * 3 + "]" * 3
+    conn3, _ = small(tmp_path / "c", **{"company.json": f'{{"name": "X", "strategy": {ok}}}'})
+    assert not rule_rows(conn3, QuarantineRule.JSON_INVALID)
+
+
+def test_oversize_file_is_rejected_unread(tmp_path: Path) -> None:
+    conn, summary = small(tmp_path, **{"docs/huge.md": b"x" * (MAX_PACK_FILE_BYTES + 1)})
+    row = rule_rows(conn, QuarantineRule.FILE_TOO_LARGE)[0]
+    assert (row["rel_path"], row["disposition"]) == ("docs/huge.md", "rejected")
+    f = conn.execute(
+        "SELECT status, sha256, byte_size FROM raw_files WHERE rel_path = 'docs/huge.md'"
+    ).fetchone()
+    assert (f["status"], f["sha256"]) == ("quarantined", None)
+    assert f["byte_size"] == MAX_PACK_FILE_BYTES + 1
+    assert (
+        conn.execute(
+            "SELECT COUNT(*) FROM raw_records WHERE file_id = (SELECT file_id FROM raw_files WHERE rel_path = 'docs/huge.md')"  # noqa: E501
+        ).fetchone()[0]
+        == 0
+    )
+    assert summary.status == "partial"
+
+
+def test_oversize_required_file_fails_the_run(tmp_path: Path) -> None:
+    _, summary = small(tmp_path, **{"people.csv": b"x" * (MAX_PACK_FILE_BYTES + 1)})
+    assert summary.status == "failed"
+
+
+def test_symlinks_and_paths_outside_the_pack_are_never_read(tmp_path: Path) -> None:
+    secret = tmp_path / "outside.txt"
+    secret.write_text("# Outside secret line\n", encoding="utf-8")
+    pack = write_pack(tmp_path / "pack", good_files())
+    try:
+        (pack / "docs" / "linked.md").symlink_to(secret)
+        (pack / "linked_dir").symlink_to(tmp_path, target_is_directory=True)
+    except (OSError, NotImplementedError):
+        pytest.skip("symlinks are not available here")
+    conn, _ = build(pack, tmp_path)
+    rows = {r["rel_path"]: r for r in rule_rows(conn, QuarantineRule.FILE_UNKNOWN)}
+    assert set(rows) == {"docs/linked.md", "linked_dir"}
+    assert (
+        conn.execute(
+            "SELECT COUNT(*) FROM spans WHERE text_redacted LIKE '%Outside secret%'"
+        ).fetchone()[0]
+        == 0
+    )
+    assert conn.execute("SELECT COUNT(*) FROM documents").fetchone()[0] == 1  # q1_plan only
+
+
+def test_cli_prints_no_customer_text_on_an_unexpected_error(
+    messy_pack_dir: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    from src.pipeline import runner
+
+    def boom(*a: object, **k: object) -> None:
+        raise RuntimeError("Dana Whitlock said something private")
+
+    monkeypatch.setattr(runner, "build_database", boom)
+    db = tmp_path / "x.db"
+    assert main(["ingest", str(messy_pack_dir), "--db", str(db)]) == 1
+    captured = capsys.readouterr()
+    assert json.loads(captured.out) == {"status": "error", "error": "internal"}
+    assert "Dana" not in captured.out + captured.err
+    assert "RuntimeError" in captured.err
+    assert not list(tmp_path.glob("*.tmp-*"))
+    assert not db.exists()
+
+
+def test_failed_ingest_leaves_no_temp_database(tmp_path: Path) -> None:
+    files = good_files()
+    del files["people.csv"]
+    pack = write_pack(tmp_path / "pack", files)
+    assert main(["ingest", str(pack), "--db", str(tmp_path / "x.db")]) == 1
+    assert not list(tmp_path.glob("x.db*"))
+
+
+def test_p8_account_management_is_not_leadership(tmp_path: Path) -> None:
+    people = (
+        "person_id,name,role,team,consent_named_quotes\n"
+        "P-1,Alba Rowe,Chief Executive,Leadership Team,yes\n"
+        "P-2,Bram Tully,Account Executive,Account Management,yes\n"
+        "P-3,Cleo Ward,Courier,Ops,yes\n"
+        "P-4,Dov Lane,Planner,Executive Team,yes\n"
+        "P-5,Edda Finch,Analyst,Management,yes\n"
+    )
+    conn, _ = small(tmp_path, **{"people.csv": people})
+    lead = {r[0] for r in conn.execute("SELECT person_id FROM people WHERE is_leadership = 1")}
+    assert lead == {"P-1", "P-4"}
+
+
+def test_p4_a_first_name_alone_does_not_resolve_outside_the_attendees(tmp_path: Path) -> None:
+    meeting = (
+        "MEETING: Ops sync\nDATE: 5 January 2026\nATTENDEES: Alba Rowe (Chief Executive)\n\n"
+        "[09:00] Cleo: I am in people but not on the list.\n"
+    )
+    conn, _ = small(tmp_path, **{"meetings/2026-01-05-ops-sync.txt": meeting})
+    assert len(rule_rows(conn, QuarantineRule.MEETING_UNKNOWN_SPEAKER)) == 1

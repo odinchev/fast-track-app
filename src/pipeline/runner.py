@@ -63,7 +63,9 @@ def ingest(pack: Path, db_path: Path, *, rebuild: bool) -> IngestOutcome:
         return IngestOutcome(EXIT_USAGE, {"status": "error", "error": "pack_not_a_directory"})
     stored = _stored_pack(db_path)
     if stored is not None and not rebuild:
-        if stored == pack_fingerprint(pack):
+        fingerprint, path_hash = pack_fingerprint(pack)
+        # after an erasure the stored fingerprint is 'erased': same path still means "skip" (D-29)
+        if stored[1] == path_hash and stored[0] in (fingerprint, "erased"):
             return IngestOutcome(
                 EXIT_OK, {"status": "skipped", "reason": "same_pack_already_ingested"}
             )
@@ -76,12 +78,14 @@ def ingest(pack: Path, db_path: Path, *, rebuild: bool) -> IngestOutcome:
             },
         )
     tmp = db_path.with_name(db_path.name + f".tmp-{os.getpid()}")
-    summary = build_database(pack, tmp)
-    if summary.status == "failed":
+    try:
+        summary = build_database(pack, tmp)
+        if summary.status == "failed":
+            return IngestOutcome(EXIT_FAILED, summary.as_dict())
+        for suffix in ("-wal", "-shm"):
+            Path(str(db_path) + suffix).unlink(missing_ok=True)
+        os.replace(tmp, db_path)
+        return IngestOutcome(EXIT_OK, summary.as_dict())
+    finally:
         for suffix in ("", "-wal", "-shm"):
             Path(str(tmp) + suffix).unlink(missing_ok=True)
-        return IngestOutcome(EXIT_FAILED, summary.as_dict())
-    for suffix in ("-wal", "-shm"):
-        Path(str(db_path) + suffix).unlink(missing_ok=True)
-    os.replace(tmp, db_path)
-    return IngestOutcome(EXIT_OK, summary.as_dict())
