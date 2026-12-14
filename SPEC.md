@@ -1,6 +1,6 @@
 # SPEC: Fast Track evidence layer
 
-**Spec 0.2.0 · contracts 0.2.1 (`src/contracts.py`) · schema v1 (`src/db/schema.sql`) · 2026-12-14**
+**Spec 0.2.0 · contracts 0.2.2 (`src/contracts.py`) · schema v1 (`src/db/schema.sql`) · 2026-12-14**
 Normative words: MUST / MUST NOT / SHOULD. Decisions are cited as C1–C5 and D-nn (DECISIONS.md); acceptance checks as AC-xx (§14).
 Contracts beat prose: if this file and `src/contracts.py` or `src/db/schema.sql` disagree, the code wins. Report the mismatch as a CCR (§16).
 
