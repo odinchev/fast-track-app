@@ -17,9 +17,9 @@ Updated by the orchestrator after every milestone (CLAUDE.md, Compaction Protoco
 ## Workers
 | Worker | Branch | Agent id | PR | State |
 |---|---|---|---|---|
-| pipeline-worker | feat/pipeline | see .cache/agents.json | | building |
+| pipeline-worker | feat/pipeline | see .cache/agents.json | #2 | review round 1 sent (3 high) |
 | ai-evals-worker | feat/ai-evals | see .cache/agents.json | | building |
-| auth-api-worker | feat/auth-api | see .cache/agents.json | | building |
+| auth-api-worker | feat/auth-api | see .cache/agents.json | #3 | review round 1 sent (1 high); stays OPEN |
 | ui-worker | feat/ui | see .cache/agents.json | #1 | merged 4b2c882 (1 review round: 2 medium, 3 low fixed) |
 
 ## Open issues
