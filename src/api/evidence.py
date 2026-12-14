@@ -254,7 +254,7 @@ def build_findings(conn: sqlite3.Connection) -> tuple[list[FindingOut], RenderSt
 def _line(row: sqlite3.Row | dict[str, Any], *, focus: bool, label: str | None) -> SourceLine:
     return SourceLine(
         span_id=row["span_id"],
-        label=label,
+        label=redact_phones(label) if label else None,
         time=row["turn_time"],
         text=redact_phones(row["text"]),
         is_focus=focus,

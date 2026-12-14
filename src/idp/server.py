@@ -50,7 +50,7 @@ ACCESS_TOKEN_TTL_SECONDS = 300
 ID_TOKEN_TTL_SECONDS = 300
 CSRF_COOKIE = "ft_idp_csrf"
 MAX_FAILED_PER_ACCOUNT = 5  # failures per account per minute before it is locked
-MAX_FAILED_GLOBAL = 60  # high ceiling across all accounts per minute
+MAX_FAILED_GLOBAL = 300  # high ceiling across all accounts per minute
 LOCK_BASE_SECONDS = 30  # first lock; doubles with every further lock, capped
 LOCK_MAX_SECONDS = 300
 
@@ -195,6 +195,9 @@ def create_idp(
             wait = min(LOCK_MAX_SECONDS, LOCK_BASE_SECONDS * 2 ** (strikes[account] - 1))
             locked_until[account] = now + wait
             recent.clear()
+        if len(locked_until) > 256:  # forget expired locks (strikes survive for backoff)
+            for name in [n for n, t in locked_until.items() if t <= now]:
+                del locked_until[name]
         if len(failed_by_account) > 1024:  # bound memory: forget idle, unlocked accounts
             for name in [n for n, d in failed_by_account.items() if not d or d[-1] <= now - 60]:
                 if locked_until.get(name, 0.0) <= now:

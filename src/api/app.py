@@ -121,7 +121,7 @@ def create_app(
     app.state.ask_limiter = RateLimiter(ASK_RATE_LIMIT_PER_MINUTE)
     app.state.engine_provider = engine_provider
     app.state.engine_timeout = ENGINE_TIMEOUT_SECONDS
-    app.state.served_spans = {}  # session key -> span ids shown as Ask evidence (D-67)
+    app.state.served_spans = {}  # session key -> (expiry, span ids shown as Ask evidence) (D-67)
 
     app.add_exception_handler(StarletteHTTPException, _http_error)
     app.add_exception_handler(RequestValidationError, _validation_error)

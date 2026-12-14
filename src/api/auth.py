@@ -25,13 +25,14 @@ import sqlite3
 from typing import Any
 
 from authlib.integrations.starlette_client import OAuth
+from authlib.oidc.core import UserInfo
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse, RedirectResponse, Response
 
 from src.api.middleware import emit
 from src.api.roles import role_for
-from src.api.sessions import COOKIE_NAME, create_session, delete_session
+from src.api.sessions import COOKIE_NAME, create_session, delete_session, hash_token
 from src.contracts import Principal, Role, Settings, TraceEvent, utc_now_iso
 
 CLIENT_NAME = "idp"
@@ -147,7 +148,7 @@ async def callback(request: Request) -> Response:
         # when the token response has an `id_token` and its stored state has a nonce; anything
         # else (no ID token, skipped nonce check) is refused. We never call /userinfo.
         claims = token.get("userinfo") if token.get("id_token") else None
-        if claims is None:
+        if not isinstance(claims, UserInfo):  # only Authlib's parsed, validated ID-token claims
             return _fail(request, "MissingIdToken", "login_failed", 400)
         email = claims.get("email")
         if (
@@ -195,6 +196,7 @@ async def logout(request: Request) -> Response:
             conn = db.connect()
             try:
                 delete_session(conn, presented)
+                request.app.state.served_spans.pop(hash_token(presented), None)
             finally:
                 conn.close()
 

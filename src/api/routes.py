@@ -16,10 +16,11 @@ No route accepts a person id: a team member's person comes from the session row 
 
 from __future__ import annotations
 
-import asyncio
+import functools
 import sqlite3
 import time
 
+import anyio
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse
@@ -27,6 +28,7 @@ from pydantic import ValidationError
 
 from src.api import ask as ask_wiring
 from src.api import evidence
+from src.api.db import Database
 from src.api.deps import Authenticated, Conn, EvidencePrincipal, TeamMemberPrincipal
 from src.api.middleware import MAX_BODY_BYTES, emit
 from src.contracts import (
@@ -39,6 +41,7 @@ from src.contracts import (
     FindingOut,
     MeOut,
     MyResponseOut,
+    Principal,
     QuarantineSummaryOut,
     Role,
     RunMetricsOut,
@@ -87,7 +90,7 @@ def my_responses(principal: TeamMemberPrincipal, conn: Conn) -> list[MyResponseO
     return [
         MyResponseOut(
             question_id=r["question_id"],
-            question_text=r["question_text"],
+            question_text=redact_phones(r["question_text"]),
             topic=r["question_topic"],
             score=r["score"],
             answer_text=redact_phones(r["answer_text"]) if r["answer_text"] else None,
@@ -123,15 +126,13 @@ def findings(request: Request, _: EvidencePrincipal, conn: Conn) -> list[Finding
 
 
 def _served_as_evidence(request: Request, conn: sqlite3.Connection, span_id: str) -> bool:
-    """Cited by a published finding, or returned in an Ask answer to THIS session (D-67)."""
-    if span_id in request.app.state.served_spans.get(request.scope.get("ft_session_key"), ()):
+    """Shown by Broken Links, or returned in an Ask answer to THIS session (D-67)."""
+    key = request.scope.get("ft_session_key")
+    entry = request.app.state.served_spans.get(key)
+    if entry is not None and entry[0] > time.monotonic() and span_id in entry[1]:
         return True
-    row = conn.execute(
-        "SELECT 1 FROM finding_evidence e JOIN findings f ON f.finding_id = e.finding_id"
-        " WHERE f.status = 'published' AND e.span_id = ? LIMIT 1",
-        (span_id,),
-    ).fetchone()
-    return row is not None
+    served, _ = evidence.build_findings(conn)  # exactly what /api/findings serves
+    return any(q.span_id == span_id for f in served for q in (*f.leadership_quotes, *f.team_quotes))
 
 
 @router.get("/api/spans/{span_id}/source", response_model=SourceDrawer)
@@ -208,6 +209,19 @@ async def _read_body(request: Request) -> bytes | None:
     return b"".join(chunks)
 
 
+def _run_engine(
+    db: Database, engine: AskEngine, body: AskRequest, principal: Principal, request_id: str
+) -> AskAnswer:
+    """The engine gets its OWN connection, opened and closed in the worker thread. If the request
+    times out and the thread is abandoned, it can still finish its llm_calls/cost writes without
+    touching (or being cut off by the closing of) the request's connection."""
+    own = db.connect()
+    try:
+        return engine.answer(own, body, principal, request_id=request_id)
+    finally:
+        own.close()
+
+
 @router.post("/api/ask", response_model=AskAnswer)
 async def ask(
     request: Request, principal: EvidencePrincipal, conn: Conn
@@ -238,10 +252,13 @@ async def ask(
     engine: AskEngine = request.app.state.engine_provider()
     began = time.perf_counter()
     try:
-        answer = await asyncio.wait_for(
-            run_in_threadpool(engine.answer, conn, body, principal, request_id=request_id),
-            timeout=request.app.state.engine_timeout,
-        )
+        with anyio.fail_after(request.app.state.engine_timeout):
+            answer = await anyio.to_thread.run_sync(
+                functools.partial(
+                    _run_engine, request.app.state.db, engine, body, principal, request_id
+                ),
+                abandon_on_cancel=True,
+            )
     except Exception as exc:  # noqa: BLE001 - the engine must not raise; fail closed if it does
         emit(
             TraceEvent(
@@ -280,14 +297,29 @@ async def ask(
     return answer
 
 
+MAX_TRACKED_SESSIONS = 1024
+MAX_SPANS_PER_SESSION = 2000
+
+
 def _remember_served(request: Request, answer: AskAnswer) -> None:
-    """Survey answers cited to this session may open in the drawer afterwards (D-67)."""
+    """Survey answers cited to this session may open in the drawer afterwards (D-67).
+
+    Entries live for the session TTL; expired and least-recently-used ones are evicted so that new
+    sessions are never refused. Logout removes the entry (see auth.logout).
+    """
     key = request.scope.get("ft_session_key")
-    served: dict[str, set[str]] = request.app.state.served_spans
-    if key is None or (len(served) > 1024 and key not in served):
+    if key is None:
         return
-    bucket = served.setdefault(str(key), set())
+    ttl = request.app.state.settings.session_ttl_minutes * 60
+    now = time.monotonic()
+    served: dict[str, tuple[float, set[str]]] = request.app.state.served_spans
+    for stale in [k for k, (exp, _) in served.items() if exp <= now]:
+        del served[stale]
+    _, bucket = served.pop(str(key), (0.0, set()))  # re-insert last: dict order = recency
     for sentence in answer.sentences:
         for citation in sentence.citations:
-            if len(bucket) < 2000:
+            if len(bucket) < MAX_SPANS_PER_SESSION:
                 bucket.add(citation.span_id)
+    served[str(key)] = (now + ttl, bucket)
+    while len(served) > MAX_TRACKED_SESSIONS:
+        del served[next(iter(served))]

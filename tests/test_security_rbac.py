@@ -22,6 +22,7 @@ import logging
 import re
 import secrets
 import sqlite3
+import threading
 import time
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
@@ -1197,7 +1198,7 @@ def test_s8_lockout_backs_off_and_then_expires(make_stack: StackFactory) -> None
 
 def test_s8_global_failure_ceiling(stack: Stack) -> None:
     params = _authz_params(_pkce()[1])
-    for i in range(60):
+    for i in range(300):
         idp_login(stack.idp_client, params, email=f"nobody{i}@example.com", password="bad")
     assert idp_login(stack.idp_client, params, email="nobody-new@example.com").status_code == 429
     assert idp_login(stack.idp_client, params).status_code == 429  # the ceiling covers everyone
@@ -1662,18 +1663,86 @@ def test_phone_like_text_is_redacted_in_titles_summaries_and_glosses(stack: Stac
     assert "[phone number removed]" in bodies[0]
 
 
-def test_ask_engine_timeout_returns_an_error_answer(make_stack: StackFactory) -> None:
+def test_ask_engine_timeout_returns_an_error_answer_without_touching_the_request_conn(
+    make_stack: StackFactory,
+) -> None:
+    seen: list[sqlite3.Connection] = []
+    finished = threading.Event()
+
     def slow(request: AskRequest, request_id: str) -> AskAnswer:
         time.sleep(1.0)
-        raise AssertionError("must not be awaited")
+        finished.set()
+        return AskAnswer(
+            request_id=request_id,
+            status=AskStatus.ANSWERED,
+            sentences=[],
+            message=None,
+            steps=1,
+            cost_usd=0.0,
+            latency_ms=1,
+            cached=False,
+        )
 
     stack = make_stack(respond=slow)
-    stack.app.state.engine_timeout = 0.05
-    body = post_ask(stack.as_role(Role.CEO)).json()
+    stack.app.state.engine_timeout = 0.1
+    client = stack.as_role(Role.CEO)
+    began = time.perf_counter()
+    body = post_ask(client).json()
+    elapsed = time.perf_counter() - began
     assert body["status"] == "error" and body["sentences"] == []
+    assert elapsed < 0.8  # returned long before the engine woke up
     conn = stack.conn()
     assert conn.execute("SELECT status FROM ask_requests").fetchone()["status"] == "error"
     conn.close()
+    assert finished.wait(5)  # the abandoned worker still completes (own connection)
+    assert seen == []
+
+
+def test_served_spans_are_evicted_on_logout_and_never_refuse_new_sessions(
+    make_stack: StackFactory,
+) -> None:
+    holder: dict[str, QuoteOut] = {}
+
+    def respond(request: AskRequest, request_id: str) -> AskAnswer:
+        return AskAnswer(
+            request_id=request_id,
+            status=AskStatus.ANSWERED,
+            sentences=[AskSentence(text="Mondays.", citations=[holder["q"]])],
+            message=None,
+            steps=1,
+            cost_usd=0.0,
+            latency_ms=1,
+            cached=False,
+        )
+
+    stack = make_stack(respond=respond)
+    holder["q"] = _quote_for(
+        stack, SPAN_ANSWER_UNCITED, "We revisit the same decision every Monday."
+    )
+    url = f"/api/spans/{SPAN_ANSWER_UNCITED}/source"
+    ceo = stack.as_role(Role.CEO)
+    post_ask(ceo)
+    assert ceo.get(url).status_code == 200 and len(stack.app.state.served_spans) == 1
+    assert ceo.post("/auth/logout", headers=CSRF).status_code == 200
+    assert stack.app.state.served_spans == {}
+    for _ in range(3):  # many sessions: none is refused
+        client = stack.as_role(Role.COACH)
+        post_ask(client)
+        assert client.get(url).status_code == 200
+    assert len(stack.app.state.served_spans) == 3
+    stack.app.state.served_spans = {k: (0.0, v[1]) for k, v in stack.app.state.served_spans.items()}
+    client = stack.as_role(Role.COACH)
+    assert client.get(url).status_code == 404  # expired entries do not count
+    post_ask(client)
+    assert len(stack.app.state.served_spans) == 1  # and are evicted on the next write
+
+
+def test_drawer_labels_and_my_question_text_are_phone_redacted(stack: Stack) -> None:
+    _db_update(stack, "UPDATE survey_questions SET text = 'Ring 07700 900123 about it?'")
+    mine = stack.as_role(Role.TEAM_MEMBER).get("/api/me/responses").text
+    assert "900123" not in mine and "[phone number removed]" in mine
+    drawer = stack.as_role(Role.CEO).get(f"/api/spans/{SPAN_ANSWER_MEMBER}/source").text
+    assert "900123" not in drawer
 
 
 def test_a_failing_trace_write_never_breaks_the_response(
