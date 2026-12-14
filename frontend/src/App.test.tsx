@@ -84,11 +84,15 @@ describe("sign in and sign out", () => {
     expect(screen.queryByRole("navigation")).toBeNull();
   });
 
-  it("signs out with a CSRF-protected POST and returns to the signed-out screen", async () => {
+  it("signs out with a CSRF-protected POST and returns to the signed-out screen once /api/me says 401", async () => {
+    let out = false;
     const calls = mockFetch({
-      "GET /api/me": ME_CEO,
+      "GET /api/me": () => (out ? new Response("{}", { status: 401 }) : ME_CEO),
       ...EVIDENCE_ROUTES,
-      "POST /auth/logout": { ok: true },
+      "POST /auth/logout": () => {
+        out = true;
+        return { ok: true };
+      },
     });
     render(<App />);
     await userEvent.click(await screen.findByRole("button", { name: "Sign out" }));
@@ -96,6 +100,14 @@ describe("sign in and sign out", () => {
     const post = calls.find((c) => c.path === "/auth/logout")!;
     expect(post.init?.method).toBe("POST");
     expect((post.init?.headers as Record<string, string>)["X-FT-CSRF"]).toBe("1");
+  });
+
+  it("shows an error, not the signed-out screen, when the session survives sign-out", async () => {
+    mockFetch({ "GET /api/me": ME_CEO, ...EVIDENCE_ROUTES, "POST /auth/logout": { status: 500 } });
+    render(<App />);
+    await userEvent.click(await screen.findByRole("button", { name: "Sign out" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Sign-out failed, try again");
+    expect(screen.queryByRole("link", { name: "Sign in" })).toBeNull();
   });
 });
 
@@ -107,7 +119,7 @@ describe("Broken Links page", () => {
     const items = within(list).getAllByRole("button");
     expect(items).toHaveLength(2);
     expect(items[0]).toHaveTextContent(FINDINGS[0]!.title);
-    expect(items[0]).toHaveTextContent("−5.4");
+    expect(items[0]).toHaveTextContent("+5.4");
     expect(items[1]).toHaveTextContent("n/a"); // suppressed gap stays hidden
 
     const detail = screen.getByTestId("detail");
@@ -194,7 +206,7 @@ describe("source drawer", () => {
         source_kind: "doc_line",
         title: "Scheduling vendor proposal",
         attendees: [],
-        lines: [{ span_id: "sp_eeee0005", label: null, time: null, text: "Our vendor promises smooth shifts.", is_focus: true }],
+        lines: [{ span_id: "sp_eeee0005", label: null, time: null, text: "Our vendor promises smooth shifts.", is_focus: true, sensitive: false, lang: "en" }],
         trust: "external",
         injection_suspect: true,
       },

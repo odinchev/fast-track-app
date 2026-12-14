@@ -12,14 +12,27 @@ export function fmtScore(v: number | null): string {
   return v === null ? "n/a" : v.toFixed(1);
 }
 
+/** Gap = leadership mean − team mean, printed with its served sign (+ leaders higher, − team higher). */
 export function fmtGap(v: number | null): string {
   if (v === null) return "n/a";
-  return `−${Math.abs(v).toFixed(1)}`; // the prototype's "−4.5" style (minus sign)
+  const r = Math.abs(v).toFixed(1);
+  if (v > 0 && r !== "0.0") return `+${r}`;
+  if (v < 0 && r !== "0.0") return `−${r}`;
+  return "0.0";
 }
 
-/** Tone for a gap: the prototype's red at >= 4.5, otherwise amber. */
+/** Plain-words version of the gap, for aria-labels and the rank explanation. */
+export function gapWords(v: number | null): string {
+  if (v === null) return "Gap hidden";
+  const r = Math.abs(v).toFixed(1);
+  if (v > 0 && r !== "0.0") return `Leaders score ${r} higher than the team`;
+  if (v < 0 && r !== "0.0") return `Team scores ${r} higher than leaders`;
+  return "No gap: leaders and team score the same";
+}
+
+/** Tone for a gap: red at >= 4.5, amber above 0, and neutral when there is no leader-over-team gap. */
 export function gapTone(gap: number | null): "red" | "amber" | "none" {
-  if (gap === null) return "none";
+  if (gap === null || gap <= 0) return "none";
   return gap >= 4.5 ? "red" : "amber";
 }
 

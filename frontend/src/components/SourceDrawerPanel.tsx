@@ -15,41 +15,71 @@ const KIND_LABEL: Record<SourceKind, string> = {
   company_item: "Company profile",
 };
 
-function FocusLine({ line, quote }: { line: SourceLine; quote: QuoteOut }) {
-  const [shown, setShown] = useState(!quote.sensitive);
-  if (!shown) {
-    return (
-      <div className="rounded-md border border-dashed border-line-2 bg-white px-3 py-2 text-sm">
-        <p className="font-semibold text-ink-2">{SENSITIVE_LABEL}</p>
-        <button
-          type="button"
-          className="mt-1 text-xs font-semibold text-link hover:underline"
-          onClick={() => setShown(true)}
-        >
-          Show sensitive text
-        </button>
-      </div>
-    );
-  }
-  const slice = line.text.slice(quote.start, quote.end);
+const MARK =
+  "rounded-[2px] bg-[#fef08a] px-[3px] font-semibold text-ink shadow-[0_2px_0_#ca8a04]";
+
+/** Collapsed stand-in for sensitive text (D-18). The text is not in the DOM. */
+function SensitiveGate({ onShow, what }: { onShow: () => void; what: string }) {
+  return (
+    <div className="rounded-md border border-dashed border-line-2 bg-white px-3 py-2 text-sm">
+      <p className="font-semibold text-ink-2">{SENSITIVE_LABEL}</p>
+      <button type="button" className="mt-1 text-xs font-semibold text-link hover:underline" onClick={onShow}>
+        {what}
+      </button>
+    </div>
+  );
+}
+
+/** Offsets are Python code points, so slice by code point, not UTF-16 unit. */
+function sliceCp(text: string, start: number, end?: number): string {
+  return Array.from(text).slice(start, end).join("");
+}
+
+function ContextLine({ line }: { line: SourceLine }) {
+  const [shown, setShown] = useState(!line.sensitive);
+  if (!shown) return <SensitiveGate what="Show sensitive text" onShow={() => setShown(true)} />;
+  return (
+    <p
+      style={{ whiteSpace: "pre-wrap" }}
+      lang={line.lang === "non_en" ? "und" : undefined}
+      className="quote-text text-sm leading-[1.65] text-muted"
+    >
+      <RedactedText text={line.text} />
+    </p>
+  );
+}
+
+function FocusLine({
+  line,
+  quote,
+  shown,
+  onShow,
+}: {
+  line: SourceLine;
+  quote: QuoteOut;
+  shown: boolean;
+  onShow: () => void;
+}) {
+  if (!shown) return <SensitiveGate what="Show sensitive text" onShow={onShow} />;
+  const slice = sliceCp(line.text, quote.start, quote.end);
   const exact = slice === quote.text && slice.length > 0;
   return (
     <>
       <p
         style={{ whiteSpace: "pre-wrap" }}
-        lang={quote.lang === "non_en" ? "und" : undefined}
+        lang={quote.lang === "non_en" || line.lang === "non_en" ? "und" : undefined}
         className="quote-text text-sm leading-[1.65] text-ink-2"
       >
         {exact ? (
           <>
-            {line.text.slice(0, quote.start)}
-            <mark className="rounded-[2px] bg-[#fef08a] px-[3px] font-semibold text-ink shadow-[0_2px_0_#ca8a04]">
+            {sliceCp(line.text, 0, quote.start)}
+            <mark className={MARK}>
               <RedactedText text={slice} />
             </mark>
-            {line.text.slice(quote.end)}
+            {sliceCp(line.text, quote.end)}
           </>
         ) : (
-          <mark className="rounded-[2px] bg-[#fef08a] px-[3px] font-semibold text-ink shadow-[0_2px_0_#ca8a04]">
+          <mark className={MARK}>
             <RedactedText text={line.text} />
           </mark>
         )}
@@ -69,6 +99,7 @@ export function SourceDrawerPanel({ quote, onClose }: { quote: QuoteOut; onClose
   const closeRef = useRef<HTMLButtonElement>(null);
   useFocusTrap(ref, onClose, closeRef);
   const remote = useRemote((signal) => api.source(quote.span_id, { signal }), [quote.span_id]);
+  const [focusShown, setFocusShown] = useState<boolean | null>(null); // null = not chosen yet
 
   return (
     <>
@@ -146,19 +177,19 @@ export function SourceDrawerPanel({ quote, onClose }: { quote: QuoteOut; onClose
                       </div>
                     )}
                     {line.is_focus ? (
-                      <FocusLine line={line} quote={quote} />
+                      <FocusLine
+                        line={line}
+                        quote={quote}
+                        shown={focusShown ?? !(quote.sensitive || line.sensitive)}
+                        onShow={() => setFocusShown(true)}
+                      />
                     ) : (
-                      <p
-                        style={{ whiteSpace: "pre-wrap" }}
-                        className="quote-text text-sm leading-[1.65] text-muted"
-                      >
-                        <RedactedText text={line.text} />
-                      </p>
+                      <ContextLine line={line} />
                     )}
                   </div>
                 ))}
               </div>
-              {quote.gloss_en !== null && (
+              {quote.gloss_en !== null && (focusShown ?? !(quote.sensitive || remote.data.lines.some((l) => l.is_focus && l.sensitive))) && (
                 <p className="mt-3 text-[13px] text-muted">
                   <b className="font-semibold text-ink-2">Machine translation of the highlighted text:</b>{" "}
                   <span lang="en">{quote.gloss_en}</span>

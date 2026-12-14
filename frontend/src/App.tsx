@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { api, LOGIN_PATH, logout } from "./api/client";
+import { api, ApiError, LOGIN_PATH, logout } from "./api/client";
 import type { MeOut, QuoteOut } from "./api/types";
 import { errorText, useRemote } from "./api/useApi";
 import { QuarantineDialog, RunDialog, RunStats } from "./components/RunPanel";
@@ -133,9 +133,18 @@ function Shell({ me, onSignedOut }: { me: MeOut; onSignedOut: () => void }) {
 
   const openSource = useCallback((q: QuoteOut) => setSource(q), []);
 
+  const [signOutFailed, setSignOutFailed] = useState(false);
   async function signOut(): Promise<void> {
+    setSignOutFailed(false);
     await logout();
-    onSignedOut();
+    // Trust the server, not the POST: only a 401 from /api/me means the session is gone.
+    try {
+      await api.me();
+      setSignOutFailed(true);
+    } catch (err) {
+      if (err instanceof ApiError && err.kind === "unauthenticated") onSignedOut();
+      else setSignOutFailed(true);
+    }
   }
 
   return (
@@ -200,6 +209,11 @@ function Shell({ me, onSignedOut }: { me: MeOut; onSignedOut: () => void }) {
         </div>
       </header>
 
+      {signOutFailed && (
+        <p role="alert" className="mx-auto mt-4 max-w-[1240px] rounded-lg border border-red bg-red-bg px-4 py-3 text-sm font-semibold text-red">
+          Sign-out failed, try again.
+        </p>
+      )}
       {!allowed ? (
         <Denied me={me} />
       ) : page === "links" ? (

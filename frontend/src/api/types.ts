@@ -85,6 +85,9 @@ export interface SourceLine {
   time: string | null;
   text: string;
   is_focus: boolean;
+  /** Added in contracts 0.2.1: collapse like a sensitive quote (D-18). */
+  sensitive: boolean;
+  lang: "en" | "non_en";
 }
 
 export interface SourceDrawer {

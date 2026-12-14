@@ -224,9 +224,9 @@ export const DRAWER: SourceDrawer = {
   subtitle: "2026-03-02",
   attendees: ["Maren Tolliver", "Someone in Packing"],
   lines: [
-    { span_id: "sp_x1", label: "Pell Archer", time: "09:01", text: "Let's start with the rota.", is_focus: false },
-    { span_id: "sp_aaaa0001", label: "Maren Tolliver", time: "09:02", text: LEAD_QUOTE.text, is_focus: true },
-    { span_id: "sp_x2", label: "Pell Archer", time: "09:03", text: "Agreed.", is_focus: false },
+    { span_id: "sp_x1", label: "Pell Archer", time: "09:01", text: "Let's start with the rota.", is_focus: false, sensitive: false, lang: "en" },
+    { span_id: "sp_aaaa0001", label: "Maren Tolliver", time: "09:02", text: LEAD_QUOTE.text, is_focus: true, sensitive: false, lang: "en" },
+    { span_id: "sp_x2", label: "Pell Archer", time: "09:03", text: "Agreed.", is_focus: false, sensitive: false, lang: "en" },
   ],
   trust: "internal",
   injection_suspect: false,

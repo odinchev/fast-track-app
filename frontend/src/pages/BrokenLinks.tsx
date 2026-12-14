@@ -5,9 +5,13 @@ import { errorText, useRemote } from "../api/useApi";
 import { Quote } from "../components/Quote";
 import { useOpenSource } from "../components/SourceContext";
 import { Icon, Spinner } from "../ui/Icon";
-import { fmtGap, fmtScore, GAP_TONE_CLASSES, gapTone } from "../ui/format";
+import { fmtGap, fmtScore, GAP_TONE_CLASSES, gapTone, gapWords } from "../ui/format";
 
-const SEV_NAME = { red: "Critical", amber: "Significant", none: "Gap hidden" } as const;
+function sevName(gap: number | null): string {
+  if (gap === null) return "Gap hidden";
+  const tone = gapTone(gap);
+  return tone === "red" ? "Critical" : tone === "amber" ? "Significant" : "No gap against leaders";
+}
 
 function PageHead() {
   return (
@@ -67,7 +71,7 @@ export function RankWhy({ rank, position }: { rank: RankExplanation; position: n
       <dl className="m-0 mt-2 grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 text-muted">
         <dt className="font-semibold text-ink-2">Gap</dt>
         <dd className="m-0 tabular-nums">
-          {rank.score_gap === null ? "hidden (too few respondents)" : `${rank.score_gap.toFixed(1)} points`}
+          {rank.score_gap === null ? "hidden (too few respondents)" : `${fmtGap(rank.score_gap)} points · ${gapWords(rank.score_gap)}`}
           {w.gap !== undefined && <> · weight {w.gap}</>}
         </dd>
         <dt className="font-semibold text-ink-2">Breadth</dt>
@@ -126,7 +130,7 @@ function Detail({
           <span aria-hidden="true">·</span>
           <span className={`inline-flex items-center gap-1.5 font-bold ${GAP_TONE_CLASSES[tone].text}`}>
             <span aria-hidden="true" className="size-2 rounded-full bg-current" />
-            {SEV_NAME[tone]}
+            {sevName(finding.rank_explanation.score_gap)}
           </span>
         </div>
         <h2 className="mt-2 max-w-[34ch] text-[26px] font-extrabold leading-tight">{finding.title}</h2>
@@ -256,7 +260,7 @@ export function BrokenLinks() {
                   </span>
                   <span
                     className={`whitespace-nowrap rounded-md px-2 py-0.5 text-[13px] font-extrabold tabular-nums ${GAP_TONE_CLASSES[tone].chip}`}
-                    aria-label={f.rank_explanation.score_gap === null ? "Gap hidden" : `Gap ${f.rank_explanation.score_gap.toFixed(1)}`}
+                    aria-label={gapWords(f.rank_explanation.score_gap)}
                   >
                     {fmtGap(f.rank_explanation.score_gap)}
                   </span>
