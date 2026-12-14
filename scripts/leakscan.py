@@ -69,6 +69,9 @@ class Corpus:
     shingles: set[str] = field(default_factory=set)
     names: set[str] = field(default_factory=set)
     phones: set[str] = field(default_factory=set)
+    # Record identifiers (person/response ids) and dated meeting file stems: metadata that
+    # still identifies client records (D-69).
+    ids: set[str] = field(default_factory=set)
 
     def add_text(self, text: str) -> None:
         self.shingles |= shingles(text)
@@ -76,7 +79,7 @@ class Corpus:
 
     @property
     def empty(self) -> bool:
-        return not (self.shingles or self.names or self.phones)
+        return not (self.shingles or self.names or self.phones or self.ids)
 
 
 @dataclass(frozen=True)
@@ -84,10 +87,11 @@ class Hits:
     sequences: int = 0
     names: int = 0
     phones: int = 0
+    ids: int = 0
 
     @property
     def any(self) -> bool:
-        return bool(self.sequences or self.names or self.phones)
+        return bool(self.sequences or self.names or self.phones or self.ids)
 
     def describe(self) -> str:
         parts = []
@@ -97,7 +101,15 @@ class Hits:
             parts.append(f"{self.names} full name(s) from a people file")
         if self.phones:
             parts.append(f"{self.phones} phone number(s)")
+        if self.ids:
+            parts.append(f"{self.ids} record id(s) or file name(s) from the pack")
         return ", ".join(parts)
+
+
+_ID_COLUMNS = frozenset({"person_id", "response_id", "manager_id"})
+# Ids with a letter prefix and 3+ digits (e.g. P-901, R-901). Short generic ids (Q01) are skipped.
+_ID_SHAPE = re.compile(r"[A-Za-z]{1,3}-?\d{3,}")
+_DATED_STEM = re.compile(r"^\d{4}-\d{2}-\d{2}-\w")
 
 
 def _walk_json(value: object) -> Iterator[str]:
@@ -115,6 +127,8 @@ def build_corpus(pack_roots: Iterable[Path]) -> Corpus:
     corpus = Corpus()
     for root in pack_roots:
         for path in sorted(p for p in root.rglob("*") if p.is_file()):
+            if _DATED_STEM.match(path.stem):
+                corpus.ids.add(path.stem.casefold())
             if path.suffix.lower() not in TEXT_SUFFIXES:
                 continue
             try:
@@ -133,6 +147,10 @@ def build_corpus(pack_roots: Iterable[Path]) -> Corpus:
                             name = " ".join(cell.split())
                             if len(name.split()) >= 2:
                                 corpus.names.add(name.casefold())
+                        if column and column.strip().casefold() in _ID_COLUMNS:
+                            ident = cell.strip()
+                            if _ID_SHAPE.fullmatch(ident):
+                                corpus.ids.add(ident.casefold())
             elif path.suffix.lower() == ".json":
                 try:
                     for string in _walk_json(json.loads(text)):
@@ -155,7 +173,10 @@ def scan_text(text: str, corpus: Corpus) -> Hits:
     folded = " ".join(text.split()).casefold()
     names = sum(1 for name in corpus.names if re.search(rf"(?<!\w){re.escape(name)}(?!\w)", folded))
     phones = len(phone_digits(text) & corpus.phones)
-    return Hits(sequences, names, phones)
+    ids = sum(
+        1 for ident in corpus.ids if re.search(rf"(?<![\w-]){re.escape(ident)}(?![\w-])", folded)
+    )
+    return Hits(sequences, names, phones, ids)
 
 
 def _git(args: list[str], cwd: Path) -> str:

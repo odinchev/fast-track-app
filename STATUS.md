@@ -17,10 +17,11 @@ Updated by the orchestrator after every milestone (CLAUDE.md, Compaction Protoco
 ## Workers
 | Worker | Branch | Agent id | PR | State |
 |---|---|---|---|---|
-| pipeline-worker | feat/pipeline | see .cache/agents.json | | building |
-| ai-evals-worker | feat/ai-evals | see .cache/agents.json | | building |
-| auth-api-worker | feat/auth-api | see .cache/agents.json | | building |
+| pipeline-worker | feat/pipeline | see .cache/agents.json | #2 | merged b85ab22 (2 rounds) |
+| ai-evals-worker | feat/ai-evals | see .cache/agents.json | #4 | OWASP review running; LIVE gate FAILED on messy pack (judge drops 6/7 findings) |
+| auth-api-worker | feat/auth-api | see .cache/agents.json | #3 | round 1 fixed, CI green; round-2 re-review running; stays OPEN |
 | ui-worker | feat/ui | see .cache/agents.json | #1 | merged 4b2c882 (1 review round: 2 medium, 3 low fixed) |
 
 ## Open issues
+- Live eval (first real API run, messy pack, $0.12, 38 calls, p95 15 s): judge too strict → 6/7 findings dropped `judge_failed`; golden A6 label wrong (routing-live question HAS evidence → should be `answered`); offline tier is tautological (recorded outputs authored by the worker). Workers can't run live (no .env in worktrees): orchestrator runs live gate by checking out the merge commit in the main tree.
 - git 2.28 on this machine: pre-commit's pre-push stage unusable → native hook `scripts/install_git_hooks.sh` (suggest upgrading git).

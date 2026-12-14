@@ -347,10 +347,13 @@ def test_api_and_ai_use_safe_views_and_no_sampling_params() -> None:
         r"|\bJOIN\s+spans\b|\btemperature\s*=|\btop_p\s*=|\btop_k\s*=|ANTHROPIC_LOG",
         re.IGNORECASE,
     )
+    # src/ai/client.py may name the debug-log variable once: it refuses to start when it is set.
+    allowed = {("src/ai/client.py", "ANTHROPIC_LOG")}
     offenders = [
-        f"{p.relative_to(ROOT)}: {m.group()}"
+        f"{p.relative_to(ROOT).as_posix()}: {m.group()}"
         for p in _python_files("src/api", "src/ai")
         for m in forbidden.finditer(p.read_text("utf-8"))
+        if (p.relative_to(ROOT).as_posix(), m.group()) not in allowed
     ]
     assert offenders == []
 
@@ -398,3 +401,13 @@ def test_ci_never_uploads_client_data() -> None:
     assert "LUMEN" not in text
     assert "upload-artifact" not in text
     assert "--pack tests/packs/messy" in text
+
+
+def test_leakscan_flags_record_ids_and_dated_stems() -> None:
+    from scripts.leakscan import Corpus
+
+    corpus = Corpus(ids={"x-9001", "2031-01-02-synthetic-sync"})
+    assert scan_text("label for X-9001 here", corpus).ids == 1
+    assert scan_text("meetings/2031-01-02-synthetic-sync.txt", corpus).ids == 1
+    assert scan_text("KX-9001 and X-90011 are different", corpus).ids == 0
+    assert "record id" in scan_text("X-9001", corpus).describe()

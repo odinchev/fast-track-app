@@ -11,6 +11,10 @@ answers or numbers from the real pack; counts and durations only.
 | 2026-12-14 | ui-worker (Sonnet 5.5) | frontend/ build + PR #1 | 11.1 min, 57 tool calls | 142k tokens | PR #1, 51 tests, CI green |
 | 2026-12-14 | owasp-reviewer (Opus) | review PR #1 | 5.2 min, 37 tool calls | 144k tokens | changes required: 2 medium, 3 low |
 | 2026-12-14 | ui-worker (Sonnet 5.5) | PR #1 review fixes | 3.4 min, 14 tool calls | 159k tokens (cumulative) | 58 tests, CI green, merged |
+| 2026-12-14 | pipeline-worker (Sonnet 5.5) | src/pipeline + PR #2 | 22.2 min, 62 tool calls | 252k tokens | 89 tests, CI green |
+| 2026-12-14 | owasp-reviewer (Opus) | review PR #2 | 6.6 min, 30 tool calls | 189k tokens | changes required: 3 high, 4 medium, 6 low |
+| 2026-12-14 | auth-api-worker (Sonnet 5.5) | src/api + src/idp + PR #3 | 25.0 min, 69 tool calls | 252k tokens | 143 tests, CI green |
+| 2026-12-14 | owasp-reviewer (Opus) | review PR #3 | 8.3 min, 41 tool calls | 189k tokens | changes required: 1 high, 3 medium, 4 low |
 
 ## Harness catches (bad output stopped before review)
 | When | Gate | What it caught | Fixed by |
@@ -22,6 +26,12 @@ answers or numbers from the real pack; counts and durations only.
 | 2026-12-14 | OWASP reviewer, PR #1 | sensitive non-English quote's translation shown in the drawer while the quote was collapsed | worker fix + test |
 | 2026-12-14 | OWASP reviewer, PR #1 | score gap always shown with a minus sign (wrong sign for every finding) | worker fix + test |
 | 2026-12-14 | ui-worker report | SubagentStop gate could not run `npm` on Windows (.cmd shim) | gate resolves via shutil.which |
+| 2026-12-14 | OWASP reviewer + orchestrator repro, PR #2 | a person known only from quarantined rows could not be erased (exit 3, name left in DB bytes) | worker fix, D-64 |
+| 2026-12-14 | OWASP reviewer, PR #2 | phone numbers in question text and titles bypassed redaction | worker fix, D-66 |
+| 2026-12-14 | OWASP reviewer, PR #2 | a company.json key with a space crashed ingest and printed customer text | worker fix |
+| 2026-12-14 | OWASP reviewer, PR #3 | drawer context lines dropped the sensitive flag (sensitive neighbour turns shown) | worker fix |
+| 2026-12-14 | OWASP reviewer, PR #3 | drawer served any survey answer by guessable id (anti-linkage bypass) | worker fix, D-67 |
+| 2026-12-14 | orchestrator guard | `cp` of a scratch .db blocked by guard_bash | used a fresh ingest instead (no bypass) |
 
 ## CI runs
 | When | Branch / PR | Result | Notes |
