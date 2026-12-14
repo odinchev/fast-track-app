@@ -612,6 +612,17 @@ def test_a8_debug_sdk_logging_is_refused(monkeypatch: pytest.MonkeyPatch) -> Non
         AnthropicTransport(None)._client()
 
 
+def test_a8_derive_cli_keeps_http_libraries_quiet(tmp_path: Path) -> None:
+    """`python -m src.ai derive` logs TraceEvent lines only: no library request lines."""
+    import logging
+
+    from src.ai.__main__ import main
+
+    assert main(["derive", "--db", str(tmp_path / "empty.db")]) == 2  # no ingest run yet
+    for name in ("httpx", "httpx2", "httpcore", "anthropic"):
+        assert logging.getLogger(name).getEffectiveLevel() >= logging.WARNING, name
+
+
 def test_a8_trace_logs_hold_no_text(pipe: Pipeline, caplog: pytest.LogCaptureFixture) -> None:
     conn = _fresh_copy(pipe)
     caplog.set_level("INFO", logger="ft.trace")
