@@ -2,7 +2,7 @@
 
 Updated by the orchestrator after every milestone (CLAUDE.md, Compaction Protocol). No client data here.
 
-**Now:** Phase 1 pushed to `main` (CI green, run 49363090649). 4 workers spawned 2026-12-14 ~18:45Z in background worktrees.
+**Now:** PR #1 (ui) merged. Phase 1 pushed to `main` (CI green, run 49363090649). 4 workers spawned 2026-12-14 ~18:45Z in background worktrees.
 **Next:** on each worker completion: OWASP reviewer + own audit of its PR; send fixes back (SendMessage to the agent id in `.cache/agents.json`, gitignored); merge pipeline/ai-evals/ui when green; leave auth-api open.
 
 ## Facts a fresh context needs
@@ -20,7 +20,7 @@ Updated by the orchestrator after every milestone (CLAUDE.md, Compaction Protoco
 | pipeline-worker | feat/pipeline | see .cache/agents.json | | building |
 | ai-evals-worker | feat/ai-evals | see .cache/agents.json | | building |
 | auth-api-worker | feat/auth-api | see .cache/agents.json | | building |
-| ui-worker | feat/ui | see .cache/agents.json | | building |
+| ui-worker | feat/ui | see .cache/agents.json | #1 | merged 4b2c882 (1 review round: 2 medium, 3 low fixed) |
 
 ## Open issues
 - git 2.28 on this machine: pre-commit's pre-push stage unusable → native hook `scripts/install_git_hooks.sh` (suggest upgrading git).

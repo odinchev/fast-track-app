@@ -55,17 +55,17 @@ AC ids refer to SPEC §14. Branches and owned paths: CLAUDE.md "Ownership" and `
 - [ ] PR opened; CI green; review fixed; **left open for Oleg's review (D-57)**
 
 ## ui-worker → `feat/ui` (`frontend/**`)
-- [ ] Vite + React + TS strict + Tailwind; exact pins; lockfile; scripts dev/typecheck/test/build
-- [ ] Layout and flow match `design/index.html` (D-58): top bar, Broken Links master/detail, source drawer, Ask, My responses, run panel, signed-out screen
-- [ ] Typed API client (same-origin credentials, `X-FT-CSRF: 1` on POST); error/401/403/429 states
-- [ ] Quotes as text in `<blockquote>` (pre-wrap), `lang` + gloss outside (C4), sensitive collapsed, external/injection/summary badges
-- [ ] Team member sees My responses only; no evidence in storage or URLs
-- [ ] Ask footer: trace id, cost, latency; distinct states (answered, insufficient evidence, refused, error, rate-limited)
-- [ ] Tests: AC-U1…U5 with synthetic mocks only
-- [ ] PR opened; CI green; review fixed; merged
+- [x] Vite + React + TS strict + Tailwind; exact pins; lockfile; scripts dev/typecheck/test/build
+- [x] Layout and flow match `design/index.html` (D-58): top bar, Broken Links master/detail, source drawer, Ask, My responses, run panel, signed-out screen
+- [x] Typed API client (same-origin credentials, `X-FT-CSRF: 1` on POST); error/401/403/429 states
+- [x] Quotes as text in `<blockquote>` (pre-wrap), `lang` + gloss outside (C4), sensitive collapsed, external/injection/summary badges
+- [x] Team member sees My responses only; no evidence in storage or URLs
+- [x] Ask footer: trace id, cost, latency; distinct states (answered, insufficient evidence, refused, error, rate-limited)
+- [x] Tests: AC-U1…U5 with synthetic mocks only
+- [x] PR opened; CI green; review fixed; merged
 
 ## Phase 3: review, merge, integrate (orchestrator)
-- [ ] OWASP reviewer + orchestrator audit of each PR; findings sent back; re-review until clean
+- [ ] OWASP reviewer + orchestrator audit of each PR; findings sent back; re-review until clean (PR #1 ui: done)
 - [ ] Merge `feat/pipeline`, `feat/ai-evals`, `feat/ui` (all checks green)
 - [ ] `feat/integration` from `main` + merge `feat/auth-api`; wire AskEngine; OpenAPI ↔ TS check
 - [ ] E2E (I1) on `tests/packs/messy` and the real pack: logins ×3, Broken Links ≥3 verified, Ask answer + decline, erasure, costs/time to first finding

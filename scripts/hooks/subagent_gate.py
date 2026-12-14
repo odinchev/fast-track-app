@@ -9,6 +9,7 @@ worker may stop and the orchestrator reads .cache/gate/<agent>.last.json.
 from __future__ import annotations
 
 import json
+import shutil
 import subprocess
 import sys
 from dataclasses import dataclass
@@ -46,6 +47,10 @@ class Step:
 
 
 def run(name: str, cmd: list[str], cwd: Path) -> Step:
+    # Windows: npm/uv are .cmd/.exe shims that CreateProcess cannot find without the suffix.
+    resolved = shutil.which(cmd[0])
+    if resolved is not None:
+        cmd = [resolved, *cmd[1:]]
     try:
         result = subprocess.run(
             cmd,
