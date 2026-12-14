@@ -43,16 +43,16 @@ AC ids refer to SPEC §14. Branches and owned paths: CLAUDE.md "Ownership" and `
 - [ ] PR opened; CI green (offline gate; live gate on the messy pack after pipeline merges); review fixed; merged
 
 ## auth-api-worker → `feat/auth-api` (`src/api/**`, `src/idp/**`, `config/**`, `tests/test_security_rbac.py`)
-- [ ] `src/idp/`: discovery, JWKS, authorize (login page), token, userinfo; PKCE S256, nonce, single-use codes, exact redirect; per-boot keys and secrets (D-51, D-52)
-- [ ] `python -m src.idp [--wait-ready]`
-- [ ] `src/api/app.py` `create_app(settings, ask_engine=...)` + module `app`; routes and role matrix (SPEC §8)
-- [ ] Authlib OIDC client; roles.yaml; server sessions (hash only), rotation, logout (SPEC §9)
-- [ ] CSRF, security headers, no-store, rate limit, JSON errors without echo, request traces + `X-Trace-Id`
-- [ ] Findings/source drawer from `v_*` views, quotes re-verified, no person_id anywhere
-- [ ] Ask route with injected engine; lazy `src.ai.ask.build_engine` with stub fallback
-- [ ] Static `frontend/dist` serving + SPA fallback
-- [ ] Tests: AC-S1…S8 (S8 = full login flow against the in-process IdP)
-- [ ] PR opened; CI green; review fixed; **left open for Oleg's review (D-57)**
+- [x] `src/idp/`: discovery, JWKS, authorize (login page), token, userinfo; PKCE S256, nonce, single-use codes, exact redirect; per-boot keys and secrets (D-51, D-52)
+- [x] `python -m src.idp [--wait-ready]`
+- [x] `src/api/app.py` `create_app(settings, ask_engine=...)` + module `app`; routes and role matrix (SPEC §8)
+- [x] Authlib OIDC client; roles.yaml; server sessions (hash only), rotation, logout (SPEC §9)
+- [x] CSRF, security headers, no-store, rate limit, JSON errors without echo, request traces + `X-Trace-Id`
+- [x] Findings/source drawer from `v_*` views, quotes re-verified, no person_id anywhere
+- [x] Ask route with injected engine; lazy `src.ai.ask.build_engine` with stub fallback
+- [x] Static `frontend/dist` serving + SPA fallback
+- [x] Tests: AC-S1…S8 (S8 = full login flow against the in-process IdP)
+- [x] PR opened; CI green; review fixed; **left open for Oleg's review (D-57)**
 
 ## ui-worker → `feat/ui` (`frontend/**`)
 - [x] Vite + React + TS strict + Tailwind; exact pins; lockfile; scripts dev/typecheck/test/build

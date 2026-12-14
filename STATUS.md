@@ -19,7 +19,7 @@ Updated by the orchestrator after every milestone (CLAUDE.md, Compaction Protoco
 |---|---|---|---|---|
 | pipeline-worker | feat/pipeline | see .cache/agents.json | #2 | merged b85ab22 (2 rounds) |
 | ai-evals-worker | feat/ai-evals | see .cache/agents.json | #4 | round 1 sent: 18 items incl. lumen labels out of git (D-69), judge fix; then orchestrator runs live gate + hands DB for re-recording; SQUASH-merge |
-| auth-api-worker | feat/auth-api | see .cache/agents.json | #3 | round 2 sent (1 medium: Ask timeout thread/conn); stays OPEN |
+| auth-api-worker | feat/auth-api | see .cache/agents.json | #3 | round 2 fixed (9eb8724; 164 RBAC tests, 400 total), CI green ×4, orchestrator-verified; stays OPEN for Oleg |
 | ui-worker | feat/ui | see .cache/agents.json | #1 | merged 4b2c882 (1 review round: 2 medium, 3 low fixed) |
 
 ## Open issues
