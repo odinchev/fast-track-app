@@ -35,6 +35,7 @@ function TraceFooter({ answer }: { answer: AskAnswer }) {
     >
       <span>
         Cost <b className="font-semibold text-ink-2 tabular-nums">{fmtUsd(answer.cost_usd)}</b>
+        {!answer.price_known && " (at least: a model price is unknown)"}
       </span>
       <span>
         Latency <b className="font-semibold text-ink-2 tabular-nums">{fmtMs(answer.latency_ms)}</b>

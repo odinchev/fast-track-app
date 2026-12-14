@@ -104,3 +104,11 @@ Change a decision by editing its line and noting the date; never renumber.
 **Context.** The PR #4 re-review found that a survey answer tagged `injection_suspect` could become team evidence for a published finding. A probe passed only because the recorded run happened not to cite it.
 **Decision.** Synthesis verification rejects `injection_suspect` spans on both sides, and a candidate left without a verified quote on a side is dropped as usual. Ask may still cite such a span (the person did write it), with `injection_suspect` set so the UI badge shows. The offline recording keeps a hand-authored candidate that cites one, so the probe fails if the rule regresses.
 **Trade-off.** A genuine complaint that happens to contain instruction-like text is left out of Broken Links. That is the safer error: findings are what leadership acts on.
+
+## D-72 · How the Observability item is built
+**Context.** Core passed the end-to-end check on both packs (draft PR #5), so the depth item from D-49 was built on `feat/integration`. Trace ids, `X-Trace-Id` and the Ask footer (trace, cost, latency) already existed.
+**Decision.**
+- Contracts 0.3.0, additive only: `AskAnswer.price_known` (false when any call behind the answer had no price: the cost shown is a lower bound) and `RunMetricsOut.ask_answers / ask_p50_ms / ask_p95_ms` (nearest-rank, rate-limited requests excluded).
+- A new telemetry table `quote_rejections` (counts only) so the alert can see render-time verification failures. It is created with `CREATE TABLE IF NOT EXISTS`, so existing databases gain it without a schema version bump.
+- `src/ops/alerts.py` reads `ingest_runs`, `ask_requests` and `quote_rejections` only. Four rules in `ops/alerts.yaml`, 15-minute window. Run-cost baseline: $0.13, the median of six live runs on the synthetic pack.
+**Trade-offs.** One cost baseline for every pack: a much larger pack will page on cost until the baseline is re-measured for it. Low Ask volume makes the error-rate rule sensitive (1 error in 10 requests pages); that is acceptable for a pager that must catch "Ask is broken".

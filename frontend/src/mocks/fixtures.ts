@@ -247,6 +247,9 @@ export const RUN: RunMetricsOut = {
   cache_write_tokens: 9000,
   records_loaded: 211,
   records_quarantined: 3,
+  ask_answers: 12,
+  ask_p50_ms: 4200,
+  ask_p95_ms: 11800,
 };
 
 export const QUARANTINE: QuarantineSummaryOut[] = [
@@ -266,6 +269,7 @@ export const ANSWER: AskAnswer = {
   cost_usd: 0.006,
   latency_ms: 2400,
   cached: false,
+  price_known: true,
 };
 
 export const ANSWER_INSUFFICIENT: AskAnswer = {

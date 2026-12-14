@@ -1,0 +1,26 @@
+# Paging rules for the Fast Track evidence layer (SPEC §19, D-49).
+# Checked by: uv run python -m src.ops.alerts check [--db PATH]   (exit 1 = page someone)
+# The check reads telemetry tables only: no customer text, no person ids.
+
+window_minutes: 15
+
+rules:
+  - id: quote_verification_failed
+    why: A quote failed byte-exact re-verification at render time; the evidence may be wrong.
+    metric: quote_rejections        # rejected quotes in the window
+    page_if_above: 0
+
+  - id: ask_error_rate
+    why: Leaders are getting errors instead of answers.
+    metric: ask_error_rate          # errors / engine-handled Ask requests in the window
+    page_if_above: 0.05
+
+  - id: ask_latency_p95
+    why: Ask is too slow to use in a meeting.
+    metric: ask_p95_ms              # nearest-rank p95 latency in the window
+    page_if_above: 20000
+
+  - id: run_cost
+    why: A run cost more than twice the measured baseline (runaway loop, retries or a price change).
+    metric: run_cost_ratio          # latest run cost / ops.run_cost_usd in evals/baseline.json
+    page_if_above: 2.0

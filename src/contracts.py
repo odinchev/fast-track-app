@@ -43,7 +43,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 # --------------------------------------------------------------------------- versions & storage
 
-CONTRACT_VERSION: Final = "0.2.2"
+CONTRACT_VERSION: Final = "0.3.0"
 SCHEMA_VERSION: Final = "1"
 SCHEMA_PATH: Final = Path(__file__).resolve().parent / "db" / "schema.sql"
 MIN_SQLITE_VERSION: Final = (3, 44, 0)
@@ -830,6 +830,7 @@ class AskAnswer(_Frozen):
     cost_usd: float
     latency_ms: int
     cached: bool
+    price_known: bool = True  # False when a call's model had no price in contracts (SPEC §19)
 
 
 class MeOut(_Frozen):
@@ -863,6 +864,9 @@ class RunMetricsOut(_Frozen):
     cache_write_tokens: int
     records_loaded: int
     records_quarantined: int
+    ask_answers: int = 0  # Ask requests the engine finished (rate-limited ones excluded)
+    ask_p50_ms: int | None = None  # nearest-rank percentiles over those requests (SPEC §19)
+    ask_p95_ms: int | None = None
 
 
 class QuarantineSummaryOut(_Frozen):
