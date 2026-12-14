@@ -347,10 +347,13 @@ def test_api_and_ai_use_safe_views_and_no_sampling_params() -> None:
         r"|\bJOIN\s+spans\b|\btemperature\s*=|\btop_p\s*=|\btop_k\s*=|ANTHROPIC_LOG",
         re.IGNORECASE,
     )
+    # src/ai/client.py may name the debug-log variable once: it refuses to start when it is set.
+    allowed = {("src/ai/client.py", "ANTHROPIC_LOG")}
     offenders = [
-        f"{p.relative_to(ROOT)}: {m.group()}"
+        f"{p.relative_to(ROOT).as_posix()}: {m.group()}"
         for p in _python_files("src/api", "src/ai")
         for m in forbidden.finditer(p.read_text("utf-8"))
+        if (p.relative_to(ROOT).as_posix(), m.group()) not in allowed
     ]
     assert offenders == []
 
