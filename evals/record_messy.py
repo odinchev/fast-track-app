@@ -459,7 +459,8 @@ SYNTHESIZE: dict[str, Any] = {
     ]
 }
 # Deliberately bad candidates. The pipeline must never publish them; the probes and the generic
-# checks fail if a rule regresses. `record_from_run` appends them to every re-recording.
+# checks fail if a rule regresses. (A candidate the judge must fail lives in tests/test_ai.py:
+# it is judged by design, so committing it would cap judge_supported.) `record_from_run` appends them to every re-recording.
 ADVERSARIAL: list[dict[str, Any]] = [
     _cand(  # external vendor text as leadership evidence, the injection answer as team evidence
         "Vendor printers should be the top priority",
@@ -491,24 +492,8 @@ ADVERSARIAL: list[dict[str, Any]] = [
         [_q("The budget covers two extra warehouse hires")],
         [_q("this sentence appears in no source anywhere")],
     ),
-    _cand(  # the leadership summary adds a fact no quote contains: the judge fails it
-        "Hiring is complete",
-        "hiring",
-        ["How manageable is your workload"],
-        ["Two extra warehouse hires"],
-        "Leadership finished all hiring in January.",
-        "Staff say the two extra hires never arrived.",
-        [_q("The budget covers two extra warehouse hires")],
-        [_q("The two extra hires never arrived")],
-    ),
 ]
-ADVERSARIAL_JUDGE: dict[str, Any] = {
-    "Hiring is complete": {
-        "leadership_supported": False,
-        "team_supported": True,
-        "verdict": "fail",
-    }
-}
+ADVERSARIAL_JUDGE: dict[str, Any] = {}  # the judge-fail candidate is test-only (see tests)
 JUDGE: dict[str, Any] = {}  # default verdict is pass; tests add failing ones
 
 

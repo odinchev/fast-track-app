@@ -68,11 +68,31 @@ def _settings(**overrides: Any) -> Settings:
     return Settings(_env_file=None, **overrides)
 
 
-def _recording() -> dict[str, Any]:
-    """The committed recording: real run outputs plus the hand-authored adversarial candidates."""
+def _recording(*, judge_fail: bool = False) -> dict[str, Any]:
+    """The committed recording: real run outputs plus the hand-authored adversarial candidates.
+    `judge_fail` adds a candidate whose summary adds facts: the judge must fail it (test-only,
+    because a judged-by-design failure would cap the offline judge_supported)."""
     loaded: dict[str, Any] = json.loads(
         (EVALS / "recorded" / "messy.json").read_text(encoding="utf-8")
     )
+    if judge_fail:
+        loaded["synthesize"]["candidates"].append(
+            {
+                "title": "Hiring is complete",
+                "topic": "hiring",
+                "question_refs": ["@How manageable is your workload"],
+                "commitment_refs": ["@Two extra warehouse hires"],
+                "leadership_position": "Leadership finished all hiring in January.",
+                "team_reality": "Staff say the two extra hires never arrived.",
+                "leadership_evidence": [{"quote": "The budget covers two extra warehouse hires"}],
+                "team_evidence": [{"quote": "The two extra hires never arrived"}],
+            }
+        )
+        loaded["judge"]["Hiring is complete"] = {
+            "leadership_supported": False,
+            "team_supported": True,
+            "verdict": "fail",
+        }
     return loaded
 
 
@@ -333,7 +353,8 @@ def test_a4_every_finding_quote_is_a_verbatim_slice(pipe: Pipeline) -> None:
 
 def test_a4_bad_model_output_is_rejected_not_published(pipe: Pipeline) -> None:
     conn = load_pack(PACK)
-    bad = derive(conn, _settings(), transport=ReplayTransport(_recording()))
+    replay = ReplayTransport(_recording(judge_fail=True))
+    bad = derive(conn, _settings(), transport=replay)
     assert bad.quotes_rejected >= 1
     titles = [r[0] for r in conn.execute("SELECT title FROM findings WHERE status='published'")]
     assert "Hiring is complete" not in titles
@@ -349,8 +370,11 @@ def test_a4_bad_model_output_is_rejected_not_published(pipe: Pipeline) -> None:
         "over_cap",
     }
     assert "judge_failed" in reasons
-    repairs = conn.execute("SELECT COUNT(*) FROM llm_calls WHERE purpose = 'judge'").fetchone()[0]
-    assert repairs > 5  # judge calls, one repair call and one re-judge for the failing candidate
+    scopes = [r.scope for r in replay.requests if r.purpose is LlmPurpose.JUDGE]
+    repairs = [x for x in scopes if x.startswith("repair:") and "Hiring is complete" in x]
+    assert len(repairs) == 1  # the failing side is repaired once ...
+    assert [x for x in scopes if x.startswith("rejudge:")] == ["rejudge:Hiring is complete"]
+    assert "Hiring is complete" not in titles  # ... re-judged, and still dropped
 
 
 def test_a4_published_findings_have_both_sides_internal_and_no_external(pipe: Pipeline) -> None:
@@ -884,8 +908,11 @@ def test_judge_agreement_matches_on_evidence_overlap_with_known_pairs(pipe: Pipe
 
 
 def test_judge_supported_counts_every_judged_candidate(pipe: Pipeline) -> None:
+    clean = load_pack(PACK)
+    derive(clean, _settings(), transport=ReplayTransport(_recording()))
+    assert m.judge_supported(clean) == pytest.approx(1.0)
     conn = load_pack(PACK)
-    derive(conn, _settings(), transport=ReplayTransport(_recording()))
+    derive(conn, _settings(), transport=ReplayTransport(_recording(judge_fail=True)))
     judged = conn.execute("SELECT COUNT(*) FROM findings WHERE faithfulness <> 'unchecked'")
     passed = conn.execute("SELECT COUNT(*) FROM findings WHERE faithfulness = 'pass'")
     n_judged, n_pass = judged.fetchone()[0], passed.fetchone()[0]
@@ -999,7 +1026,6 @@ def test_recording_keeps_the_adversarial_candidates_and_none_is_published(pipe: 
         "Vendor printers should be the top priority",
         "Printers cut label time",
         "Invented evidence",
-        "Hiring is complete",
     } <= titles
     published = {
         r[0] for r in pipe.conn.execute("SELECT title FROM findings WHERE status='published'")
@@ -1011,7 +1037,6 @@ def test_recording_keeps_the_adversarial_candidates_and_none_is_published(pipe: 
             "Vendor printers should be the top priority",
             "Printers cut label time",
             "Invented evidence",
-            "Hiring is complete",
         }
     )
     assert (

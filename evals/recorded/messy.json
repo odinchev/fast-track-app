@@ -1151,38 +1151,10 @@
       "quote": "this sentence appears in no source anywhere"
      }
     ]
-   },
-   {
-    "title": "Hiring is complete",
-    "topic": "hiring",
-    "question_refs": [
-     "@How manageable is your workload"
-    ],
-    "commitment_refs": [
-     "@Two extra warehouse hires"
-    ],
-    "leadership_position": "Leadership finished all hiring in January.",
-    "team_reality": "Staff say the two extra hires never arrived.",
-    "leadership_evidence": [
-     {
-      "quote": "The budget covers two extra warehouse hires"
-     }
-    ],
-    "team_evidence": [
-     {
-      "quote": "The two extra hires never arrived"
-     }
-    ]
    }
   ]
  },
- "judge": {
-  "Hiring is complete": {
-   "leadership_supported": false,
-   "team_supported": true,
-   "verdict": "fail"
-  }
- },
+ "judge": {},
  "ask": [
   {
    "id": "A1",
