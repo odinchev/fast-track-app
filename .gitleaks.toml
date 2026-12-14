@@ -1,0 +1,18 @@
+# gitleaks config: default rules plus one narrow, documented allowlist (DECISIONS D-60).
+title = "fast-track-app"
+
+[extend]
+useDefault = true
+
+# The Claude Design export (design/) tags its page and its _runtime/files/*.js wrappers with a
+# shared file-cache key so the prototype can open from disk. It is not a credential. Only that
+# exact attribute/comparison shape, only under design/, is allowed.
+[[allowlists]]
+description = "Claude Design export file-cache key (not a secret)"
+condition = "AND"
+paths = ['''^design/''']
+regexTarget = "match"
+regexes = [
+  '''data-key="[0-9a-f-]{36}"''',
+  '''s\.fileKey === '[0-9a-f-]{36}'''',
+]

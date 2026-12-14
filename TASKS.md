@@ -1,0 +1,79 @@
+# TASKS: master checklist
+
+Owner of this file: the orchestrator. Ticked after each milestone (Compaction Protocol, CLAUDE.md).
+AC ids refer to SPEC §14. Branches and owned paths: CLAUDE.md "Ownership" and `.claude/ownership.json`.
+
+## Phase 1: foundation (orchestrator)
+- [x] SPEC.md, DECISIONS.md, contracts, schema, CLAUDE.md/AGENTS.md, agents, hooks, CI
+- [x] Docker/Dex removed; local OIDC provider specified (D-41, D-51…D-53)
+- [x] Synthetic messy pack `tests/packs/messy/` + `tests/packs/messy.EXPECTED.md` (D-54, D-55)
+- [x] run.sh (one command, no `.env` reads in shell)
+- [x] STATUS.md, TASKS.md, BUILD_TELEMETRY.md, PLAN.md template, AGENT_LOG.md skeleton
+- [ ] `master` → `main`; initial commit pushed; CI green on `main`
+
+## pipeline-worker → `feat/pipeline` (`src/pipeline/**`, `tests/test_pipeline.py`, `tests/fixtures/**`)
+- [ ] `python -m src.pipeline ingest <pack> [--db] [--rebuild]` with skip/exit-2 re-run semantics (SPEC §2)
+- [ ] File recognition by name + header; `file.unknown_kind`, `file.missing`, `file.empty`, `file.encoding` (D-11, D-03)
+- [ ] Strict UTF-8, BOM strip, newline style recorded; raw_records hold exact decoded records (D-03, D-04)
+- [ ] RFC 4180 CSV incl. quoted newlines, doubled quotes; extra column warned, field count rejected (D-05)
+- [ ] people: duplicate id, missing field, consent normalisation (empty/unknown → no), unknown manager, no team (D-08)
+- [ ] Leadership cohort (D-13); consent labels incl. C2 + D-15 via `v_people_safe`
+- [ ] survey: unknown person/question, score 1..10 integer only, timestamp repair, duplicate id, superseded (D-07)
+- [ ] meetings: header, date fallback, attendees, `[HH:MM] Name:` turns, speaker resolution (D-09), continuations (D-10)
+- [ ] docs: line spans; external trust for vendor/outside docs (D-12)
+- [ ] spans: deterministic ids, `redact_phones`, `has_phone`, `lang`, `rule_tags` → `span_tags`
+- [ ] Quarantine reasons contain only codes/column names/counts (no values)
+- [ ] Lineage roots (raw → clean → span); `v_lineage_orphans` empty
+- [ ] Erasure CLI `python -m src.pipeline erase <person_id>`: closure via `ERASURE_CLOSURE_SQL`, FTS + caches purged, VACUUM, `erasure_audit` without PII, re-derive, exit codes 0/2/3/4 (SPEC §12)
+- [ ] Tests: AC-P1…P11, every trap in `tests/packs/messy.EXPECTED.md`, extra edge fixtures
+- [ ] PR opened with `gh pr create`; CI green; OWASP review fixed; merged by orchestrator
+
+## ai-evals-worker → `feat/ai-evals` (`src/ai/**`, `evals/**`, `tests/test_ai.py`)
+- [ ] `src/ai/client.py`: the only SDK caller; routes, structured outputs, prompt caching, no sampling params, refusal/max_tokens handling, `llm_calls` with `cost_usd` + latency, budget checks, `llm_cache`; key from `Settings.anthropic_api_key` (D-53)
+- [ ] Prompts with `UNTRUSTED_DATA_RULES` + nonce-wrapped `<untrusted_data>`
+- [ ] `extract` (Haiku): commitments with owner_status/specificity and the known traps (unowned, hedged, reassigned, deferral, no due date)
+- [ ] `analyze_answers` (Haiku): claims, stance, model tags, glosses for non-English (C4)
+- [ ] `synthesize` (Sonnet): Broken Links, sides, verified quotes (`locate_quote` slices), sensitive never first, external never evidence, deterministic rank (D-25)
+- [ ] Runtime judge (Haiku); lineage `input_to` edges; `python -m src.ai derive` → `DeriveReport`; first_finding_ms
+- [ ] `src/ai/ask.py` `build_engine`: ≤4 Sonnet steps, read-only role-scoped tools over `v_*`, forced final step, every sentence cited + verified, `insufficient_evidence`, budget, `ask_cache`
+- [ ] `evals/golden/messy/` (synthetic, CI) and `evals/golden/lumen/` (ids + hashes only, draft)
+- [ ] Metrics: extraction P/R/F1, citation faithfulness (verbatim + judge-supported), refusal accuracy, probes, topic recall@5, judge–human agreement + κ, cost, p50/p95
+- [ ] `evals/thresholds.yaml`, `evals/baseline.json`, `python -m evals.gate --offline | --live --pack DIR`; `evals/recorded/` synthetic
+- [ ] Tests: AC-A1…A8, AC-E1…E4
+- [ ] PR opened; CI green (offline gate; live gate on the messy pack after pipeline merges); review fixed; merged
+
+## auth-api-worker → `feat/auth-api` (`src/api/**`, `src/idp/**`, `config/**`, `tests/test_security_rbac.py`)
+- [ ] `src/idp/`: discovery, JWKS, authorize (login page), token, userinfo; PKCE S256, nonce, single-use codes, exact redirect; per-boot keys and secrets (D-51, D-52)
+- [ ] `python -m src.idp [--wait-ready]`
+- [ ] `src/api/app.py` `create_app(settings, ask_engine=...)` + module `app`; routes and role matrix (SPEC §8)
+- [ ] Authlib OIDC client; roles.yaml; server sessions (hash only), rotation, logout (SPEC §9)
+- [ ] CSRF, security headers, no-store, rate limit, JSON errors without echo, request traces + `X-Trace-Id`
+- [ ] Findings/source drawer from `v_*` views, quotes re-verified, no person_id anywhere
+- [ ] Ask route with injected engine; lazy `src.ai.ask.build_engine` with stub fallback
+- [ ] Static `frontend/dist` serving + SPA fallback
+- [ ] Tests: AC-S1…S8 (S8 = full login flow against the in-process IdP)
+- [ ] PR opened; CI green; review fixed; **left open for Oleg's review (D-57)**
+
+## ui-worker → `feat/ui` (`frontend/**`)
+- [ ] Vite + React + TS strict + Tailwind; exact pins; lockfile; scripts dev/typecheck/test/build
+- [ ] Layout and flow match `design/index.html` (D-58): top bar, Broken Links master/detail, source drawer, Ask, My responses, run panel, signed-out screen
+- [ ] Typed API client (same-origin credentials, `X-FT-CSRF: 1` on POST); error/401/403/429 states
+- [ ] Quotes as text in `<blockquote>` (pre-wrap), `lang` + gloss outside (C4), sensitive collapsed, external/injection/summary badges
+- [ ] Team member sees My responses only; no evidence in storage or URLs
+- [ ] Ask footer: trace id, cost, latency; distinct states (answered, insufficient evidence, refused, error, rate-limited)
+- [ ] Tests: AC-U1…U5 with synthetic mocks only
+- [ ] PR opened; CI green; review fixed; merged
+
+## Phase 3: review, merge, integrate (orchestrator)
+- [ ] OWASP reviewer + orchestrator audit of each PR; findings sent back; re-review until clean
+- [ ] Merge `feat/pipeline`, `feat/ai-evals`, `feat/ui` (all checks green)
+- [ ] `feat/integration` from `main` + merge `feat/auth-api`; wire AskEngine; OpenAPI ↔ TS check
+- [ ] E2E (I1) on `tests/packs/messy` and the real pack: logins ×3, Broken Links ≥3 verified, Ask answer + decline, erasure, costs/time to first finding
+- [ ] Draft PR for `feat/integration`; local + CI green
+- [ ] Observability depth item (SPEC §19, D-49): `X-Trace-Id`, per-answer cost/latency in UI, `ops/alerts.yaml` + `python -m src.ops.alerts check`
+- [ ] README.md, EVALS.md
+
+## Human Tasks for Oleg (Morning)
+1. [ ] Review and approve the open `feat/auth-api` PR on GitHub (it was left open on purpose, D-57). Leave your review comments in the PR.
+2. [ ] Verify the golden eval labels in `evals/` (`evals/golden/messy/` and `evals/golden/lumen/`): flip `status: draft` → `human_verified` where you agree, fix the rest, then re-run the gate.
+3. [ ] Finalize `PLAN.md` (template in the repo) and `AGENT_LOG.md` (skeleton + data in `BUILD_TELEMETRY.md`), and export the agent sessions for AGENT_LOG.

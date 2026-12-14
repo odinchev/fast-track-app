@@ -1,0 +1,116 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  python:
+    name: lint, types, tests, ownership
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          python-version: "3.12"
+          enable-cache: true
+      - run: uv sync --locked
+      - run: uv run ruff check .
+      - run: uv run ruff format --check .
+      - name: mypy (strict)
+        run: uv run mypy src tests scripts $(test -d evals && echo evals)
+      - name: pytest (no network, no client data)
+        run: uv run pytest -q
+      - name: ownership of agent branches
+        if: github.event_name == 'pull_request'
+        env:
+          HEAD_REF: ${{ github.head_ref }}
+          BASE_REF: ${{ github.base_ref }}
+        run: uv run python scripts/check_ownership.py --branch "$HEAD_REF" --base "origin/$BASE_REF"
+
+  frontend:
+    name: frontend typecheck, tests, build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: detect
+        run: |
+          if [ -f frontend/package-lock.json ]; then echo "present=true" >> "$GITHUB_OUTPUT"; fi
+      - if: steps.detect.outputs.present == 'true'
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - if: steps.detect.outputs.present == 'true'
+        working-directory: frontend
+        run: |
+          npm ci --no-audit --no-fund
+          npm run typecheck
+          npm test
+          npm run build
+      - if: steps.detect.outputs.present != 'true'
+        run: echo "frontend/ not scaffolded yet (Phase 2); nothing to check"
+
+  secrets:
+    name: gitleaks (pinned, checksum-verified)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - run: python3 scripts/gitleaks.py git --redact --verbose --exit-code 1
+
+  evals:
+    name: eval quality gate
+    needs: python
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      HAS_KEY: ${{ secrets.ANTHROPIC_API_KEY != '' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          python-version: "3.12"
+          enable-cache: true
+      - run: uv sync --locked
+      - name: offline gate (synthetic messy pack, recorded outputs, no network)
+        run: |
+          if [ -f evals/gate.py ]; then
+            uv run python -m evals.gate --offline
+          else
+            echo "evals/gate.py not present yet (Phase 2)"
+          fi
+      # Live gate on the committed SYNTHETIC messy pack only (D-54). Client data never reaches
+      # GitHub: no pack secret, no artifacts. Needs the pipeline (ingest) and the gate on the branch.
+      - name: live gate (synthetic messy pack, real model calls)
+        if: >-
+          env.HAS_KEY == 'true' &&
+          (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) &&
+          hashFiles('evals/gate.py') != '' && hashFiles('src/pipeline/__main__.py') != ''
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          FT_RUN_BUDGET_USD: "1.00"
+          FT_DB_PATH: ${{ runner.temp }}/eval.db
+        run: uv run python -m evals.gate --live --pack tests/packs/messy | tee -a "$GITHUB_STEP_SUMMARY"

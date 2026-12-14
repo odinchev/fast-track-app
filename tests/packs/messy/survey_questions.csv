@@ -1,0 +1,8 @@
+question_id,text,topic
+SQ-1,"When leadership makes a decision, is it clear who owns it and when it will be checked?",ownership
+SQ-2,How manageable is your workload at the moment?,workload
+SQ-3,Do you have the tools and training you need for the new routing system?,tools
+SQ-4,Can we answer customers as fast as we promise them?,customers
+SQ-5,Do you understand the company's top priorities this quarter?,strategy
+SQ-6,Anything else you want leadership to hear?,
+SQ-2,Duplicate id with different wording,workload

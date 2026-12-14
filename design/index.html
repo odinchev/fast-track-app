@@ -1,0 +1,645 @@
+<!doctype html>
+<html lang="en">
+<head><script src="./_runtime/open-from-disk.js" data-key="8cf62577-e03f-4481-bb66-4b45de52c93a"></script>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Executive evidence tool prototype</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap">
+<style>
+  :root {
+    --bg: #f5f6f8; --card: #fff; --ink: #0f172a; --ink-2: #334155; --muted: #526077;
+    --line: #e3e7ee; --line-2: #cdd4df; --soft: #f8fafc;
+    --link: #1d4ed8; --link-bg: #eef3ff;
+    --red: #b42318; --red-bg: #fef3f2; --amber: #b54708; --amber-bg: #fffaeb;
+    --green: #067647; --green-bg: #ecfdf3;
+    --font: "Inter", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  }
+  *, *::before, *::after { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--ink); font-family: var(--font); font-size: 15px; line-height: 1.5; -webkit-font-smoothing: antialiased; }
+  h1, h2, h3 { margin: 0; letter-spacing: -0.02em; }
+  p { margin: 0; }
+  button { font-family: inherit; color: inherit; }
+  .num { font-variant-numeric: tabular-nums; }
+  :focus { outline: none; }
+  :focus-visible { outline: 2px solid var(--link); outline-offset: 2px; }
+  .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+  [hidden] { display: none !important; }
+  svg.ic { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; flex: none; }
+  .muted { color: var(--muted); }
+  .btn { display: inline-flex; align-items: center; justify-content: center; gap: 8px; font-size: 14px; font-weight: 600; border-radius: 8px; padding: 10px 16px; cursor: pointer; border: 1px solid transparent; background: none; }
+  .btn-dark { background: var(--ink); color: #fff; }
+  .btn-dark:hover { background: #1e293b; }
+  .btn-line { background: #fff; border-color: var(--line-2); }
+  .btn-line:hover { background: var(--soft); }
+  .btn:disabled { opacity: .45; cursor: default; }
+
+  /* ── login ── */
+  .login { min-height: 100vh; display: grid; place-items: center; padding: 24px; }
+  .login-card { width: 400px; background: #fff; border: 1px solid var(--line); border-radius: 14px; padding: 36px 32px 28px; box-shadow: 0 8px 28px rgba(15,23,42,.08); }
+  .logo { display: flex; align-items: center; gap: 10px; font-weight: 800; font-size: 18px; letter-spacing: -0.02em; }
+  .logo i { width: 30px; height: 30px; border-radius: 7px; background: var(--ink); display: grid; place-items: center; color: #fff; font-style: normal; font-size: 14px; }
+  .login h1 { font-size: 22px; margin: 26px 0 6px; }
+  .login .btn-dark { width: 100%; padding: 12px; margin-top: 22px; font-size: 15px; }
+  .login .fine { font-size: 12px; color: var(--muted); margin-top: 12px; text-align: center; }
+  .demo { margin-top: 26px; padding-top: 18px; border-top: 1px dashed var(--line-2); }
+  .demo legend { font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); padding: 0; margin-bottom: 10px; }
+  .demo fieldset { border: 0; padding: 0; margin: 0; }
+  .role-opt { display: flex; align-items: center; gap: 10px; padding: 9px 12px; border: 1px solid var(--line); border-radius: 8px; margin-bottom: 6px; cursor: pointer; font-size: 14px; }
+  .role-opt:has(input:checked) { border-color: var(--ink); background: var(--soft); }
+  .role-opt input { accent-color: var(--ink); margin: 0; }
+  .role-opt small { margin-left: auto; color: var(--muted); font-size: 12px; }
+  .redirect { text-align: center; padding: 24px 0 8px; color: var(--muted); font-size: 14px; }
+  .spinner { width: 22px; height: 22px; border: 2px solid var(--line-2); border-top-color: var(--ink); border-radius: 50%; margin: 0 auto 12px; animation: spin .8s linear infinite; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+
+  /* ── status bar ── */
+  .bar { position: sticky; top: 0; z-index: 10; background: #fff; border-bottom: 1px solid var(--line); }
+  .bar-in { max-width: 1240px; margin: 0 auto; padding: 0 24px; height: 52px; display: flex; align-items: center; gap: 28px; }
+  .bar .logo { font-size: 15px; }
+  .bar .logo i { width: 24px; height: 24px; font-size: 12px; border-radius: 6px; }
+  .nav { display: flex; gap: 4px; height: 100%; }
+  .nav a { display: flex; align-items: center; padding: 0 12px; font-size: 14px; font-weight: 600; color: var(--muted); text-decoration: none; border-bottom: 2px solid transparent; margin-bottom: -1px; }
+  .nav a:hover { color: var(--ink); }
+  .nav a[aria-current="page"] { color: var(--ink); border-bottom-color: var(--ink); }
+  .run { margin-left: auto; display: flex; align-items: center; gap: 14px; font-size: 12px; color: var(--muted); }
+  .run b { color: var(--ink-2); font-weight: 600; }
+  .run .dot-sep { width: 3px; height: 3px; border-radius: 50%; background: var(--line-2); }
+  .qlink { font-size: 12px; font-weight: 600; color: var(--amber); background: none; border: 0; padding: 4px 6px; border-radius: 6px; cursor: pointer; text-decoration: underline; text-underline-offset: 2px; }
+  .qlink:hover { background: var(--amber-bg); }
+  .me { display: flex; align-items: center; gap: 10px; font-size: 13px; padding-left: 16px; border-left: 1px solid var(--line); }
+  .me .av { width: 28px; height: 28px; border-radius: 50%; background: #e2e8f0; display: grid; place-items: center; font-size: 11px; font-weight: 700; color: var(--ink-2); }
+  .me .role { font-size: 11px; color: var(--muted); display: block; line-height: 1.2; }
+  .me .who-n { display: block; font-weight: 600; line-height: 1.2; }
+  .me .btn { padding: 6px 10px; font-size: 12px; }
+
+  .page { max-width: 1240px; margin: 0 auto; padding: 28px 24px 48px; }
+  .page-head h1 { font-size: 26px; font-weight: 800; }
+  .page-head p { color: var(--muted); margin-top: 4px; font-size: 14px; max-width: 70ch; }
+
+  /* ── broken links: master/detail ── */
+  .bl { display: grid; grid-template-columns: 340px 1fr; gap: 24px; margin-top: 22px; align-items: start; }
+  .list { background: #fff; border: 1px solid var(--line); border-radius: 12px; overflow: hidden; position: sticky; top: 76px; }
+  .list-h { font-size: 11px; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; color: var(--muted); padding: 12px 16px; border-bottom: 1px solid var(--line); display: flex; justify-content: space-between; }
+  .item { display: grid; grid-template-columns: 28px 1fr auto; gap: 10px; align-items: start; width: 100%; text-align: left; background: #fff; border: 0; border-bottom: 1px solid var(--line); padding: 14px 16px; cursor: pointer; border-left: 3px solid transparent; }
+  .item:last-child { border-bottom: 0; }
+  .item:hover { background: var(--soft); }
+  .item[aria-current="true"] { background: var(--link-bg); border-left-color: var(--ink); }
+  .item .rk { font-size: 20px; font-weight: 800; line-height: 1.1; color: var(--ink); }
+  .item .tp { font-size: 11px; font-weight: 600; color: var(--muted); text-transform: uppercase; letter-spacing: .05em; }
+  .item .hl { display: block; font-size: 14px; font-weight: 600; line-height: 1.35; margin-top: 2px; }
+  .gapchip { font-size: 13px; font-weight: 800; padding: 2px 8px; border-radius: 6px; white-space: nowrap; }
+  .sev-red .gapchip, .gapchip.red { color: var(--red); background: var(--red-bg); }
+  .sev-amber .gapchip, .gapchip.amber { color: var(--amber); background: var(--amber-bg); }
+  .list-f { font-size: 12px; color: var(--muted); padding: 12px 16px; border-top: 1px solid var(--line); background: var(--soft); }
+
+  .detail { background: #fff; border: 1px solid var(--line); border-radius: 12px; }
+  .d-head { padding: 26px 30px 22px; border-bottom: 1px solid var(--line); }
+  .d-kick { display: flex; align-items: center; gap: 10px; font-size: 12px; font-weight: 600; color: var(--muted); }
+  .sevtag { display: inline-flex; align-items: center; gap: 6px; font-weight: 700; }
+  .sevtag::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: currentColor; }
+  .sevtag.red { color: var(--red); } .sevtag.amber { color: var(--amber); }
+  .d-head h2 { font-size: 26px; font-weight: 800; line-height: 1.25; margin-top: 8px; max-width: 34ch; }
+
+  .compare { margin-top: 20px; border: 1px solid var(--line); border-radius: 10px; overflow: hidden; }
+  .compare-q { padding: 10px 16px; background: var(--soft); border-bottom: 1px solid var(--line); font-size: 13px; color: var(--muted); }
+  .compare-q b { color: var(--ink); font-weight: 600; }
+  .compare-row { display: grid; grid-template-columns: 1fr 1fr auto; }
+  .sc { padding: 14px 18px; border-right: 1px solid var(--line); }
+  .sc .lbl { font-size: 12px; font-weight: 600; color: var(--muted); }
+  .sc .val { font-size: 34px; font-weight: 800; line-height: 1.05; letter-spacing: -0.02em; margin-top: 2px; }
+  .sc .val small { font-size: 15px; font-weight: 600; color: var(--muted); letter-spacing: 0; }
+  .sc .n { font-size: 12px; color: var(--muted); }
+  .gapcell { padding: 14px 22px; display: flex; flex-direction: column; justify-content: center; align-items: center; min-width: 120px; }
+  .gapcell.red { background: var(--red-bg); color: var(--red); } .gapcell.amber { background: var(--amber-bg); color: var(--amber); }
+  .gapcell b { font-size: 30px; font-weight: 800; line-height: 1; }
+  .gapcell span { font-size: 11px; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; margin-top: 4px; }
+
+  .sides { display: grid; grid-template-columns: 1fr 1fr; }
+  .side { padding: 22px 30px 10px; }
+  .side + .side { border-left: 1px solid var(--line); }
+  .side-h { font-size: 11px; font-weight: 700; letter-spacing: .07em; text-transform: uppercase; color: var(--muted); margin-bottom: 14px; }
+  .quote { padding-bottom: 18px; margin-bottom: 18px; border-bottom: 1px solid var(--line); }
+  .quote:last-child { border-bottom: 0; margin-bottom: 0; }
+  .qt { font-size: 17px; line-height: 1.5; font-weight: 500; color: var(--ink); quotes: "“" "”"; }
+  .side.lead .qt { font-size: 20px; font-weight: 600; line-height: 1.4; }
+  .qt::before { content: open-quote; } .qt::after { content: close-quote; }
+  .tr { font-size: 13px; color: var(--muted); margin-top: 6px; }
+  .tr b { font-weight: 600; color: var(--ink-2); }
+  .redact { font-size: .82em; font-weight: 600; color: var(--ink-2); background: #eef1f5; border: 1px dashed var(--line-2); border-radius: 4px; padding: 0 4px; white-space: nowrap; }
+  .qmeta { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 10px; margin-top: 10px; font-size: 12px; color: var(--muted); }
+  .who { display: inline-flex; align-items: center; gap: 5px; font-weight: 600; color: var(--ink-2); }
+  .who.named .ic { color: var(--green); }
+  .sens { font-size: 11px; font-weight: 500; color: var(--muted); border: 1px solid var(--line-2); border-radius: 999px; padding: 0 7px; }
+  .src { margin-left: auto; display: inline-flex; align-items: center; gap: 4px; font-size: 12px; font-weight: 600; color: var(--link); background: none; border: 0; padding: 2px 0; cursor: pointer; }
+  .src:hover { text-decoration: underline; text-underline-offset: 2px; }
+  .d-foot { display: flex; align-items: center; justify-content: space-between; padding: 14px 30px; border-top: 1px solid var(--line); background: var(--soft); border-radius: 0 0 12px 12px; font-size: 13px; color: var(--muted); }
+  .d-foot .btns { display: flex; gap: 8px; }
+
+  /* ── ask ── */
+  .ask { max-width: 800px; margin: 0 auto; }
+  .askbox { display: flex; gap: 8px; margin-top: 20px; }
+  .input { flex: 1; font: inherit; font-size: 16px; color: var(--ink); padding: 12px 16px; border: 1px solid var(--line-2); border-radius: 10px; background: #fff; }
+  .input:focus-visible { border-color: var(--link); outline-offset: 0; }
+  .chips { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+  .chip { font-size: 13px; font-weight: 500; background: #fff; border: 1px solid var(--line-2); border-radius: 999px; padding: 6px 14px; cursor: pointer; }
+  .chip:hover { border-color: var(--ink); }
+  .ans { margin-top: 26px; background: #fff; border: 1px solid var(--line); border-radius: 12px; }
+  .ans-b { padding: 24px 28px; }
+  .ans .asked { font-size: 13px; font-weight: 600; color: var(--muted); margin-bottom: 10px; }
+  .ans p { font-size: 16px; line-height: 1.6; color: var(--ink); margin-bottom: 12px; }
+  .cite { font-size: 11px; font-weight: 700; vertical-align: super; line-height: 0; cursor: pointer; color: var(--link); background: var(--link-bg); border: 1px solid #c7d7fe; border-radius: 4px; padding: 1px 5px; margin-left: 2px; }
+  .cite:hover { background: #dbe6ff; }
+  .refs { margin-top: 6px; padding-top: 12px; border-top: 1px solid var(--line); }
+  .refs h3 { font-size: 11px; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; color: var(--muted); margin-bottom: 6px; }
+  .refs ol { margin: 0; padding-left: 1.4em; font-size: 13px; }
+  .refs li { margin-bottom: 3px; }
+  .refs button { font: inherit; color: var(--link); background: none; border: 0; padding: 0; cursor: pointer; text-align: left; }
+  .refs button:hover { text-decoration: underline; }
+  .trace { display: flex; gap: 18px; padding: 10px 28px; border-top: 1px solid var(--line); background: var(--soft); border-radius: 0 0 12px 12px; font-size: 12px; color: var(--muted); }
+  .trace b { color: var(--ink-2); font-weight: 600; }
+  .trace code { font-size: 12px; color: var(--ink-2); }
+  .refusal .ans-b { border-left: 4px solid var(--amber); border-radius: 12px 0 0 0; }
+  .refusal h2 { display: flex; align-items: center; gap: 8px; font-size: 20px; color: var(--amber); margin-bottom: 8px; }
+  .thinking { margin-top: 24px; color: var(--muted); font-size: 14px; display: flex; align-items: center; gap: 10px; }
+  .thinking .spinner { margin: 0; width: 16px; height: 16px; }
+
+  /* ── my responses ── */
+  .mine { max-width: 760px; margin: 0 auto; }
+  .consent { display: flex; gap: 14px; align-items: flex-start; margin-top: 20px; background: #fff; border: 1px solid var(--line); border-radius: 12px; padding: 18px 20px; }
+  .consent .ic { width: 22px; height: 22px; color: var(--green); margin-top: 2px; }
+  .consent h2 { font-size: 16px; font-weight: 700; }
+  .consent p { font-size: 14px; color: var(--ink-2); margin-top: 3px; }
+  .consent .as { display: inline-flex; align-items: center; gap: 6px; margin-top: 8px; font-size: 13px; font-weight: 600; background: var(--soft); border: 1px solid var(--line); border-radius: 6px; padding: 3px 10px; }
+  .resp { background: #fff; border: 1px solid var(--line); border-radius: 12px; margin-top: 14px; padding: 18px 20px; }
+  .resp .q { font-size: 12px; font-weight: 600; color: var(--muted); }
+  .resp .qt { margin-top: 8px; }
+  .resp-f { display: flex; flex-wrap: wrap; gap: 8px 16px; margin-top: 12px; font-size: 12px; color: var(--muted); }
+  .resp-f span { display: inline-flex; align-items: center; gap: 5px; }
+  .ok { color: var(--green); font-weight: 600; }
+
+  /* ── denied ── */
+  .denied { max-width: 520px; margin: 60px auto; text-align: center; background: #fff; border: 1px solid var(--line); border-radius: 12px; padding: 36px; }
+  .denied .ic { width: 28px; height: 28px; color: var(--muted); }
+  .denied h1 { font-size: 20px; margin: 12px 0 6px; }
+
+  /* ── drawer ── */
+  .scrim { position: fixed; inset: 0; background: rgba(15,23,42,.4); opacity: 0; pointer-events: none; transition: opacity .2s; z-index: 20; }
+  .scrim.open { opacity: 1; pointer-events: auto; }
+  .drawer { position: fixed; top: 0; right: 0; bottom: 0; width: min(540px, 100%); z-index: 21; background: #fff; box-shadow: -12px 0 32px rgba(15,23,42,.18); transform: translateX(100%); transition: transform .25s ease; display: flex; flex-direction: column; }
+  .drawer.open { transform: none; }
+  .dr-h { display: flex; gap: 12px; align-items: flex-start; padding: 18px 24px; border-bottom: 1px solid var(--line); }
+  .dr-k { font-size: 11px; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; color: var(--muted); }
+  .dr-h h2 { font-size: 19px; font-weight: 700; margin-top: 2px; }
+  .x { margin-left: auto; width: 34px; height: 34px; display: grid; place-items: center; border: 1px solid var(--line-2); background: #fff; border-radius: 8px; cursor: pointer; flex: none; }
+  .x:hover { background: var(--soft); }
+  .dr-b { padding: 20px 24px; overflow: auto; flex: 1; }
+  .verified { display: flex; align-items: center; gap: 8px; font-size: 13px; font-weight: 600; color: var(--green); background: var(--green-bg); border-radius: 8px; padding: 8px 12px; margin-bottom: 16px; }
+  .meta { width: 100%; font-size: 13px; border-collapse: collapse; margin-bottom: 18px; }
+  .meta th { text-align: left; font-weight: 500; color: var(--muted); padding: 4px 12px 4px 0; width: 30%; vertical-align: top; }
+  .meta td { padding: 4px 0; font-weight: 500; }
+  .doc { border: 1px solid var(--line); border-radius: 8px; padding: 18px 20px; background: var(--soft); }
+  .doc p { font-size: 14px; color: var(--muted); line-height: 1.65; margin-bottom: 10px; }
+  .doc p:last-child { margin-bottom: 0; }
+  .doc mark { background: #fef08a; color: var(--ink); font-weight: 600; padding: 2px 3px; border-radius: 2px; box-shadow: 0 2px 0 #ca8a04; }
+  .doc .cut { text-align: center; letter-spacing: .3em; color: #94a3b8; }
+
+  /* ── quarantine dialog ── */
+  .backdrop { position: fixed; inset: 0; z-index: 30; display: grid; place-items: center; padding: 20px; background: rgba(15,23,42,.4); }
+  .dialog { width: min(680px, 100%); background: #fff; border-radius: 12px; box-shadow: 0 20px 48px rgba(15,23,42,.25); padding: 22px 24px; }
+  .dialog h2 { font-size: 19px; }
+  .dialog .lede { color: var(--muted); font-size: 14px; margin: 4px 0 14px; }
+  .table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  .table th { text-align: left; font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); padding: 8px; border-bottom: 1px solid var(--line-2); }
+  .table td { padding: 10px 8px; border-bottom: 1px solid var(--line); vertical-align: top; color: var(--ink-2); }
+  .table td:first-child { font-weight: 600; color: var(--ink); white-space: nowrap; }
+  .dialog-a { display: flex; justify-content: flex-end; margin-top: 16px; }
+</style>
+</head>
+<body>
+
+<!-- ════════ LOGIN ════════ -->
+<section id="login" class="login">
+  <div class="login-card">
+    <div class="logo"><i aria-hidden="true">AF</i>Apex Freight</div>
+    <h1>Evidence workspace</h1>
+    <p class="muted" style="font-size:14px">Sign in with your company account. Your role decides what you can see.</p>
+    <div id="loginForm">
+      <button class="btn btn-dark" id="ssoBtn">
+        <svg class="ic" aria-hidden="true" viewBox="0 0 24 24"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>
+        Sign in with Apex Freight SSO
+      </button>
+      <p class="fine">OpenID Connect · you'll return here after signing in</p>
+      <div class="demo">
+        <fieldset>
+          <legend>Prototype only · identity returned by SSO</legend>
+          <label class="role-opt"><input type="radio" name="role" value="ceo" checked>Dana Whitfield<small>CEO</small></label>
+          <label class="role-opt"><input type="radio" name="role" value="coach">Rob Okafor<small>Leadership coach</small></label>
+          <label class="role-opt"><input type="radio" name="role" value="team">Alex D.<small>Team member · Product</small></label>
+        </fieldset>
+      </div>
+    </div>
+    <div id="redirecting" class="redirect" hidden>
+      <div class="spinner"></div>Redirecting to Apex Freight identity provider…
+    </div>
+  </div>
+</section>
+
+<!-- ════════ APP ════════ -->
+<div id="app" hidden>
+  <header class="bar">
+    <div class="bar-in">
+      <div class="logo"><i aria-hidden="true">AF</i>Apex Freight</div>
+      <nav class="nav" id="nav" aria-label="Main"></nav>
+      <div class="run" id="run">
+        <span>Run cost <b class="num">$0.14</b></span>
+        <span class="dot-sep" aria-hidden="true"></span>
+        <span>First finding <b class="num">11.2s</b></span>
+        <span class="dot-sep" aria-hidden="true"></span>
+        <button class="qlink" id="qBtn" aria-haspopup="dialog">3 quarantined records</button>
+      </div>
+      <div class="me">
+        <span class="av" id="meAv" aria-hidden="true"></span>
+        <span><span class="who-n" id="meName"></span><span class="role" id="meRole"></span></span>
+        <button class="btn btn-line" id="signOut">Sign out</button>
+      </div>
+    </div>
+  </header>
+
+  <!-- Broken Links -->
+  <main class="page" id="v-links" hidden>
+    <div class="page-head">
+      <h1>Where leaders and teams disagree most</h1>
+      <p>The Autumn 2026 survey asked leaders and team members the same questions. These are the 4 biggest gaps, biggest first. Each is backed by quotes from both sides, word for word.</p>
+    </div>
+    <div class="bl">
+      <div class="list" role="navigation" aria-label="Disagreements">
+        <div class="list-h"><span>Top disagreements</span><span>Gap</span></div>
+        <div id="items"></div>
+        <div class="list-f">Gap = leaders' score minus team score on the same question (out of 10).</div>
+      </div>
+      <article class="detail" id="detail" aria-live="polite"></article>
+    </div>
+  </main>
+
+  <!-- Ask -->
+  <main class="page" id="v-ask" hidden>
+    <div class="ask">
+      <div class="page-head">
+        <h1>Ask the evidence</h1>
+        <p>Answers use only Apex Freight's own sources: 211 records from meetings, documents and the survey. Every claim is cited. If the sources don't cover your question, you'll be told.</p>
+      </div>
+      <form class="askbox" id="askForm">
+        <label for="askInput" class="sr">Your question</label>
+        <input class="input" id="askInput" placeholder="Ask a question about Apex Freight…" autocomplete="off">
+        <button class="btn btn-dark" type="submit">Ask</button>
+      </form>
+      <div class="chips" id="chips" aria-label="Suggested questions"></div>
+      <div id="answer" aria-live="polite"></div>
+    </div>
+  </main>
+
+  <!-- My responses -->
+  <main class="page" id="v-mine" hidden>
+    <div class="mine">
+      <div class="page-head">
+        <h1>My survey responses</h1>
+        <p>Exactly what you submitted to the Autumn 2026 survey, and how leadership sees it.</p>
+      </div>
+      <div class="consent">
+        <svg class="ic" aria-hidden="true" viewBox="0 0 24 24"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10"/><path d="m9 12 2 2 4-4"/></svg>
+        <div>
+          <h2>You chose not to be named</h2>
+          <p>Leaders never see your name. You're the only Product manager who answered, so your role alone could identify you. Your words appear under a broader label instead:</p>
+          <span class="as">Someone in Product</span>
+        </div>
+      </div>
+      <div id="myList"></div>
+    </div>
+  </main>
+
+  <!-- Denied -->
+  <main class="page" id="v-denied" hidden>
+    <div class="denied">
+      <svg class="ic" aria-hidden="true" viewBox="0 0 24 24"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>
+      <h1>This page is for the CEO and coach</h1>
+      <p class="muted" style="font-size:14px">Your account can see your own survey responses only.</p>
+      <a class="btn btn-line" href="#mine" style="margin-top:18px;text-decoration:none">Go to my responses</a>
+    </div>
+  </main>
+</div>
+
+<!-- source drawer -->
+<div class="scrim" id="scrim"></div>
+<aside class="drawer" id="drawer" role="dialog" aria-modal="true" aria-labelledby="drTitle" aria-hidden="true">
+  <div class="dr-h">
+    <div><div class="dr-k" id="drKick">Source</div><h2 id="drTitle">Source</h2></div>
+    <button class="x" id="drClose" aria-label="Close source"><svg class="ic" aria-hidden="true" viewBox="0 0 24 24"><path d="M18 6 6 18M6 6l12 12"/></svg></button>
+  </div>
+  <div class="dr-b" id="drBody"></div>
+</aside>
+
+<!-- quarantine dialog -->
+<div class="backdrop" id="qDlg" hidden>
+  <div class="dialog" role="dialog" aria-modal="true" aria-labelledby="qTitle">
+    <h2 id="qTitle">3 quarantined records</h2>
+    <p class="lede">Dropped before analysis. None of these feed any finding or answer.</p>
+    <table class="table">
+      <thead><tr><th>Record</th><th>Source</th><th>Why it was dropped</th></tr></thead>
+      <tbody id="qRows"></tbody>
+    </table>
+    <div class="dialog-a"><button class="btn btn-line" id="qClose">Close</button></div>
+  </div>
+</div>
+
+<script>
+const I = {
+  check: '<svg class="ic" aria-hidden="true" viewBox="0 0 24 24" style="width:13px;height:13px"><path d="M20 6 9 17l-5-5"/></svg>',
+  user: '<svg class="ic" aria-hidden="true" viewBox="0 0 24 24" style="width:13px;height:13px"><circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/></svg>',
+  hide: '<svg class="ic" aria-hidden="true" viewBox="0 0 24 24" style="width:13px;height:13px"><path d="M3 3l18 18"/><path d="M10.6 5.1A9.8 9.8 0 0 1 12 5c6 0 9.5 7 9.5 7a17 17 0 0 1-2.4 3.2M6.6 6.6A17 17 0 0 0 2.5 12S6 19 12 19a9.5 9.5 0 0 0 5.4-1.6"/></svg>',
+  doc: '<svg class="ic" aria-hidden="true" viewBox="0 0 24 24" style="width:13px;height:13px"><path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z"/><path d="M14 3v6h6"/></svg>',
+  shield: '<svg class="ic" aria-hidden="true" viewBox="0 0 24 24"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10"/><path d="m9 12 2 2 4-4"/></svg>',
+  alert: '<svg class="ic" aria-hidden="true" viewBox="0 0 24 24" style="width:20px;height:20px"><circle cx="12" cy="12" r="9"/><path d="M12 8v4M12 16h.01"/></svg>',
+  prev: '<svg class="ic" aria-hidden="true" viewBox="0 0 24 24"><path d="m15 18-6-6 6-6"/></svg>',
+  next: '<svg class="ic" aria-hidden="true" viewBox="0 0 24 24"><path d="m9 18 6-6-6-6"/></svg>'
+};
+
+const USERS = {
+  ceo:   { name: "Dana Whitfield", role: "CEO", init: "DW", pages: ["links","ask"] },
+  coach: { name: "Rob Okafor", role: "Leadership coach", init: "RO", pages: ["links","ask"] },
+  team:  { name: "Alex D.", role: "Team member · Product", init: "AD", pages: ["mine"] }
+};
+const PAGES = { links: "Broken Links", ask: "Ask the Evidence", mine: "My Responses" };
+
+/* label: named = consented name · role = consent withheld, role shown · broad = consent withheld, role unique so team shown */
+const S = {
+  burn_L: { text: "We're capping scheduled overtime at ten hours a week.", who: "CEO", label: "leader", kind: "Meeting", doc: "All-hands meeting transcript", date: "12 Sep 2026", rid: "LDR-0417 · 00:14:32",
+    before: "Nobody at Apex should have to choose between hitting a delivery window and getting a full night's sleep.", after: "And we're adding two dispatchers per hub before peak, so that cap is real." },
+  burn_1: { text: "We've been short two dispatchers since July and the overtime just became the schedule.", who: "Marisol T., Dispatch lead", label: "named", sensitive: true, kind: "Survey", doc: "Autumn 2026 survey · open answer", date: "28 Oct 2026", rid: "SRV-2210",
+    before: "Q: What, if anything, makes it hard to do your best work right now?", after: "I'm not complaining about the work. I just want the plan to be real." },
+  burn_2: { text: "I answer route exceptions at 11pm most nights.", who: "Someone in Product", label: "broad", sensitive: true, kind: "Survey", doc: "Autumn 2026 survey · open answer", date: "29 Oct 2026", rid: "SRV-2384",
+    before: "Q: What, if anything, makes it hard to do your best work right now?", after: "Nobody asked me to, but nobody else is going to." },
+  burn_3: { text: "I was on sick leave for two weeks in September and came back to the same rota.", who: "Warehouse associate", label: "role", sensitive: true, kind: "Survey", doc: "Autumn 2026 survey · open answer", date: "30 Oct 2026", rid: "SRV-2519",
+    before: "Q: Is there anything leadership should hear that we haven't asked about?", after: "Nothing had been moved to anyone else." },
+
+  safe_L: { text: "Every dock door in the network will have restraint locks and new lighting by the end of Q3.", who: "COO", label: "leader", kind: "Document", doc: "Q2 operations review memo", date: "3 Jun 2026", rid: "LDR-0352 · §2",
+    before: "Section 2 — Terminal safety. Safety is the first line of the budget, not the last.", after: "Terminal managers will report completion weekly against the rollout tracker." },
+  safe_1: { text: "Two of six doors at Reno got the new locks.", who: "Jordan P., Dock supervisor", label: "named", kind: "Survey", doc: "Autumn 2026 survey · open answer", date: "27 Oct 2026", rid: "SRV-2177",
+    before: "Q: How safe do you feel doing your job day to day? Tell us why.", after: "The other four still use wheel chocks we bought ourselves." },
+  safe_2: { text: "I reported the east-yard lighting twice and called [phone number removed]. Nothing changed.", who: "Linehaul driver", label: "role", kind: "Survey", doc: "Autumn 2026 survey · open answer", date: "28 Oct 2026", rid: "SRV-2296",
+    before: "Q: How safe do you feel doing your job day to day? Tell us why.", after: "We back in by phone flashlight." },
+  safe_3: { text: "The near-miss form takes 20 minutes, so people stopped filing them.", who: "Someone in Safety & Compliance", label: "broad", kind: "Survey", doc: "Autumn 2026 survey · open answer", date: "31 Oct 2026", rid: "SRV-2602",
+    before: "Q: Is there anything leadership should hear that we haven't asked about?", after: "So the numbers look better than the floor does." },
+
+  hand_L: { text: "Sales, Ops and Billing will work from the same shipment file.", who: "CEO", label: "leader", kind: "Document", doc: "Q3 letter to the board", date: "14 Oct 2026", rid: "LDR-0466 · p. 2",
+    before: "Our largest accounts tell us we are easy to buy from and hard to work with. One customer, one record.", after: "The shared record goes live for enterprise accounts in Q4." },
+  hand_1: { text: "Sales promises a pickup window, Ops finds out from the customer.", who: "Priya K., Account manager", label: "named", kind: "Survey", doc: "Autumn 2026 survey · open answer", date: "27 Oct 2026", rid: "SRV-2150",
+    before: "Q: Where does work most often get stuck between teams?", after: "Then we apologise for a promise we never checked." },
+  hand_2: { text: "We re-key the same shipment into three systems.", who: "Billing specialist", label: "role", kind: "Survey", doc: "Autumn 2026 survey · open answer", date: "29 Oct 2026", rid: "SRV-2433",
+    before: "Q: Where does work most often get stuck between teams?", after: "Billing disputes are mostly typos from that." },
+  hand_3: { text: "Handoff notes live in a chat channel nobody owns.", who: "Someone in Product", label: "broad", kind: "Survey", doc: "Autumn 2026 survey · open answer", date: "29 Oct 2026", rid: "SRV-2385",
+    before: "Q: Where does work most often get stuck between teams?", after: "If you weren't online that afternoon, you missed it." },
+
+  tool_L: { text: "We're investing $4M this year in tools for our drivers and dispatchers.", who: "CFO", label: "leader", kind: "Meeting", doc: "FY26 budget briefing · recording", date: "21 Jan 2026", rid: "LDR-0109 · 00:22:05",
+    before: "Slide 8 — Where the capital goes.", after: "That covers the routing app, new in-cab handsets and the TMS upgrade." },
+  tool_1: { text: "Half our cabs still have the old handsets it doesn't run on.", who: "Luis M., Linehaul driver", label: "named", kind: "Survey", doc: "Autumn 2026 survey · open answer", date: "28 Oct 2026", rid: "SRV-2301",
+    before: "Q: Do you have the tools you need to do your job well? — The new routing app is great on the demo tablet.", after: "So we print the route like it's 2015." },
+  tool_2: { text: "Новата система за маршрути не работи на старите таблети.", lang: "Bulgarian", translation: "The new routing system doesn't work on the old tablets.", who: "Dispatcher, Sofia hub", label: "role", kind: "Survey", doc: "Autumn 2026 survey · open answer (BG)", date: "29 Oct 2026", rid: "SRV-2411",
+    before: "В: Имате ли инструментите, от които се нуждаете, за да вършите работата си добре?", after: "Продължаваме със старата." },
+  tool_3: { text: "The TMS upgrade was pushed to next year again.", who: "Someone in IT", label: "broad", kind: "Survey", doc: "Autumn 2026 survey · open answer", date: "31 Oct 2026", rid: "SRV-2587",
+    before: "Q: Do you have the tools you need to do your job well?", after: "That's the third time." }
+};
+
+const F = [
+  { topic: "Workload", q: "My workload is sustainable.", L: 8.8, Ln: 12, T: 3.1, Tn: 148, lead: "burn_L", team: ["burn_1","burn_2","burn_3"],
+    headline: "Leaders promised capped overtime. Teams say overtime became the schedule." },
+  { topic: "Dock safety", q: "I have what I need to work safely.", L: 9.2, Ln: 12, T: 4.7, Tn: 151, lead: "safe_L", team: ["safe_1","safe_2","safe_3"],
+    headline: "Leaders promised safe docks by Q3. Drivers say most doors aren't fixed." },
+  { topic: "Handoffs", q: "Work moves smoothly between teams.", L: 8.4, Ln: 12, T: 4.2, Tn: 146, lead: "hand_L", team: ["hand_1","hand_2","hand_3"],
+    headline: "Leaders promised one shared customer record. Teams still re-key every shipment." },
+  { topic: "Tools", q: "I have the tools I need to do my job well.", L: 7.8, Ln: 12, T: 4.4, Tn: 149, lead: "tool_L", team: ["tool_1","tool_2","tool_3"],
+    headline: "Leaders promised $4M in better tools. Drivers can't run the new app." }
+];
+const sevOf = f => (f.L - f.T) >= 4.5 ? "red" : "amber";
+const sevName = s => s === "red" ? "Critical" : "Significant";
+
+const MINE = [
+  { q: "What, if anything, makes it hard to do your best work right now?", text: "I answer route exceptions at 11pm most nights. Nobody asked me to, but nobody else is going to.", rid: "SRV-2384", sensitive: true, used: "Quoted in Broken Links · Workload" },
+  { q: "Where does work most often get stuck between teams?", text: "Handoff notes live in a chat channel nobody owns. If you weren't online that afternoon, you missed it.", rid: "SRV-2385", used: "Quoted in Broken Links · Handoffs" },
+  { q: "Is there anything leadership should hear that we haven't asked about?", text: "If a route breaks after hours, the real escalation path is my personal number, [phone number removed]. That shouldn't be the system.", rid: "SRV-2386", redacted: true, used: null }
+];
+
+const QUAR = [
+  { rid: "SRV-2291", src: "Autumn 2026 survey", why: "Duplicate submission: same respondent token as SRV-2290, sent 4 minutes later." },
+  { rid: "LDR-0431 · 00:41:10", src: "Town hall recording, 3 Oct 2026", why: "Speaker can't be identified. Overlapping audio means the words can't be tied to a leader." },
+  { rid: "SRV-3107", src: "Autumn 2026 survey", why: "Names a colleague's medical condition. Held for privacy review and excluded until cleared." }
+];
+
+const esc = s => String(s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const qhtml = s => esc(s).replace(/\[phone number removed\]/g, '<span class="redact">[phone number removed]</span>');
+
+function whoBadge(q) {
+  if (q.label === "leader") return `<span class="who">${I.user}${esc(q.who)}</span><span>${esc(q.doc)} · ${q.date}</span>`;
+  if (q.label === "named") return `<span class="who named" title="Named with consent">${I.check}${esc(q.who)}</span>`;
+  return `<span class="who" title="${q.label === "broad" ? "Consent withheld · only person in this role, so team shown" : "Consent withheld · role shown"}">${I.hide}${esc(q.who)}</span>`;
+}
+function quoteBlock(k) {
+  const q = S[k];
+  return `<div class="quote">
+    <p class="qt"${q.lang ? ` lang="bg"` : ""}>${qhtml(q.text)}</p>
+    ${q.translation ? `<p class="tr"><b>Translation (${q.lang}):</b> ${esc(q.translation)}</p>` : ""}
+    <div class="qmeta">${whoBadge(q)}${q.sensitive ? `<span class="sens">sensitive</span>` : ""}
+      <button class="src" data-src="${k}">${I.doc}Open source</button></div>
+  </div>`;
+}
+
+/* ── broken links ── */
+let cur = 0;
+function renderList() {
+  document.getElementById("items").innerHTML = F.map((f, i) => `
+    <button class="item sev-${sevOf(f)}" data-i="${i}" aria-current="${i === cur}">
+      <span class="rk num">${i+1}</span>
+      <span><span class="tp">${f.topic}</span><span class="hl">${f.headline}</span></span>
+      <span class="gapchip num" aria-label="Gap ${(f.L-f.T).toFixed(1)}">−${(f.L-f.T).toFixed(1)}</span>
+    </button>`).join("");
+}
+function renderDetail() {
+  const f = F[cur], sev = sevOf(f), gap = (f.L - f.T).toFixed(1);
+  document.getElementById("detail").innerHTML = `
+    <div class="d-head">
+      <div class="d-kick"><span class="num">#${cur+1} of ${F.length}</span><span aria-hidden="true">·</span><span>${f.topic}</span><span aria-hidden="true">·</span><span class="sevtag ${sev}">${sevName(sev)} gap</span></div>
+      <h2>${f.headline}</h2>
+      <div class="compare">
+        <div class="compare-q">Survey statement, answered by both groups: <b>“${f.q}”</b></div>
+        <div class="compare-row">
+          <div class="sc"><div class="lbl">Leaders</div><div class="val num">${f.L.toFixed(1)}<small> / 10</small></div><div class="n num">${f.Ln} leaders answered</div></div>
+          <div class="sc"><div class="lbl">Team</div><div class="val num">${f.T.toFixed(1)}<small> / 10</small></div><div class="n num">${f.Tn} team members answered</div></div>
+          <div class="gapcell ${sev}"><b class="num">−${gap}</b><span>Gap</span></div>
+        </div>
+      </div>
+    </div>
+    <div class="sides">
+      <div class="side lead"><div class="side-h">What leadership committed to</div>${quoteBlock(f.lead)}</div>
+      <div class="side"><div class="side-h">What the team reports</div>${f.team.map(quoteBlock).join("")}</div>
+    </div>
+    <div class="d-foot">
+      <span>All quotes are word for word and link to their source.</span>
+      <span class="btns">
+        <button class="btn btn-line" id="prev" ${cur === 0 ? "disabled" : ""}>${I.prev}Previous</button>
+        <button class="btn btn-line" id="next" ${cur === F.length - 1 ? "disabled" : ""}>Next${I.next}</button>
+      </span>
+    </div>`;
+  document.getElementById("prev").onclick = () => select(cur - 1);
+  document.getElementById("next").onclick = () => select(cur + 1);
+}
+function select(i) { if (i < 0 || i >= F.length) return; cur = i; renderList(); renderDetail(); }
+document.getElementById("items").addEventListener("click", e => { const b = e.target.closest("[data-i]"); if (b) select(+b.dataset.i); });
+
+/* ── ask ── */
+const c = (n, k) => `<button class="cite num" data-src="${k}" aria-label="Citation ${n}: open source">${n}</button>`;
+const ANS = [
+  { q: "Did the dock safety upgrades reach the terminals?", refs: ["safe_L","safe_1","safe_2","safe_3"], cost: "$0.006", ms: "2.4s", trace: "tr_8f3a2c91",
+    body: () => `<p>Only partly. In June the COO committed to restraint locks and new lighting at every dock door by the end of Q3${c(1,"safe_L")}. At Reno, a dock supervisor reports that only two of six doors have the new locks${c(2,"safe_1")}. A linehaul driver says east-yard lighting was reported twice without any change${c(3,"safe_2")}.</p>
+      <p>Near-miss numbers may understate the problem. Staff say people stopped filing the form because it takes about 20 minutes${c(4,"safe_3")}.</p>` },
+  { q: "Why do handoffs between teams keep slipping?", refs: ["hand_L","hand_1","hand_2","hand_3"], cost: "$0.005", ms: "2.1s", trace: "tr_1b77e0d4",
+    body: () => `<p>The shared shipment file promised in the Q3 board letter${c(1,"hand_L")} hasn't reached the people doing the work. Sales sets pickup windows that Ops learns about from the customer${c(2,"hand_1")}. Billing re-keys each shipment into three systems${c(3,"hand_2")}.</p>
+      <p>Handoffs happen informally, in a chat channel that has no owner${c(4,"hand_3")}.</p>` },
+  { q: "How large will the 2027 bonus pool be?", refuse: true, cost: "$0.002", ms: "1.3s", trace: "tr_c40d9a12" }
+];
+document.getElementById("chips").innerHTML = ANS.map((a, i) => `<button class="chip" data-a="${i}">${a.q}</button>`).join("");
+document.getElementById("chips").addEventListener("click", e => {
+  const b = e.target.closest("[data-a]"); if (!b) return;
+  document.getElementById("askInput").value = ANS[+b.dataset.a].q; runAsk(ANS[+b.dataset.a]);
+});
+document.getElementById("askForm").addEventListener("submit", e => {
+  e.preventDefault();
+  const v = document.getElementById("askInput").value.trim(); if (!v) return;
+  runAsk(ANS.find(a => a.q.toLowerCase() === v.toLowerCase()) || { q: v, other: true });
+});
+function trace(a) { return `<div class="trace"><span>Cost <b class="num">${a.cost}</b></span><span>Latency <b class="num">${a.ms}</b></span><span>Trace <code>${a.trace}</code></span></div>`; }
+function runAsk(a) {
+  const out = document.getElementById("answer");
+  out.innerHTML = `<p class="thinking"><span class="spinner"></span>Searching 211 company sources…</p>`;
+  setTimeout(() => {
+    if (a.other) { out.innerHTML = `<div class="ans"><div class="ans-b"><p class="asked">${esc(a.q)}</p><p>This prototype answers only the three suggested questions.</p></div></div>`; return; }
+    if (a.refuse) {
+      out.innerHTML = `<div class="ans refusal"><div class="ans-b"><p class="asked">${esc(a.q)}</p>
+        <h2>${I.alert}The evidence is not there</h2>
+        <p>None of the 211 sources mentions the 2027 bonus pool or 2027 pay planning. Nothing has been guessed or estimated.</p>
+        <p class="muted" style="font-size:14px;margin:0">To answer this, add the FY27 compensation plan as a source and re-run.</p></div>${trace(a)}</div>`;
+      return;
+    }
+    out.innerHTML = `<div class="ans"><div class="ans-b"><p class="asked">${esc(a.q)}</p>${a.body()}
+      <div class="refs"><h3>Sources</h3><ol>${a.refs.map(k => `<li><button data-src="${k}">${esc(S[k].who)}: ${esc(S[k].doc)}, ${S[k].date}</button></li>`).join("")}</ol></div></div>${trace(a)}</div>`;
+  }, 700);
+}
+
+/* ── my responses ── */
+document.getElementById("myList").innerHTML = MINE.map(r => `
+  <div class="resp">
+    <div class="q">${esc(r.q)}</div>
+    <p class="qt">${qhtml(r.text)}</p>
+    <div class="resp-f">
+      <span class="ok">${I.check}Stored word for word</span>
+      <span>${I.hide}Shown as “Someone in Product”</span>
+      ${r.sensitive ? `<span class="sens">sensitive</span>` : ""}
+      ${r.redacted ? `<span>Phone number removed before anyone else sees it</span>` : ""}
+      <span>${r.used ? esc(r.used) : "Not quoted anywhere"}</span>
+      <span class="num" style="margin-left:auto">${r.rid}</span>
+    </div>
+  </div>`).join("");
+
+/* ── drawer ── */
+const drawer = document.getElementById("drawer"), scrim = document.getElementById("scrim");
+let lastFocus = null;
+function openSrc(k) {
+  const q = S[k]; if (!q) return;
+  lastFocus = document.activeElement;
+  document.getElementById("drKick").textContent = q.kind + " · " + q.date;
+  document.getElementById("drTitle").textContent = q.doc;
+  const attr = q.label === "leader" ? "On the record (leadership)" : q.label === "named" ? "Named with consent"
+    : q.label === "broad" ? "Consent withheld · only person in this role, so team shown" : "Consent withheld · role shown";
+  document.getElementById("drBody").innerHTML = `
+    <div class="verified">${I.shield}Exact match with the original record. Safe to read aloud.</div>
+    <table class="meta">
+      <tr><th>Speaker</th><td>${esc(q.who)}</td></tr>
+      <tr><th>Attribution</th><td>${attr}</td></tr>
+      <tr><th>Record</th><td class="num">${q.rid}</td></tr>
+      ${q.lang ? `<tr><th>Language</th><td>${q.lang} (original shown)</td></tr>` : ""}
+    </table>
+    <div class="doc"${q.lang ? ` lang="bg"` : ""}>
+      <p class="cut" aria-hidden="true">· · ·</p>
+      <p>${esc(q.before)}</p>
+      <p><mark>${qhtml(q.text)}</mark></p>
+      <p>${esc(q.after)}</p>
+      <p class="cut" aria-hidden="true">· · ·</p>
+    </div>
+    ${q.translation ? `<p class="tr" style="margin-top:12px"><b>Translation of highlighted text:</b> ${esc(q.translation)}</p>` : ""}`;
+  drawer.classList.add("open"); scrim.classList.add("open"); drawer.setAttribute("aria-hidden","false");
+  document.getElementById("drClose").focus();
+}
+function closeSrc() { drawer.classList.remove("open"); scrim.classList.remove("open"); drawer.setAttribute("aria-hidden","true"); if (lastFocus) lastFocus.focus(); }
+document.addEventListener("click", e => { const t = e.target.closest("[data-src]"); if (t) openSrc(t.dataset.src); });
+scrim.addEventListener("click", closeSrc);
+document.getElementById("drClose").addEventListener("click", closeSrc);
+
+/* ── quarantine ── */
+const qd = document.getElementById("qDlg");
+document.getElementById("qRows").innerHTML = QUAR.map(r => `<tr><td class="num">${r.rid}</td><td>${r.src}</td><td>${r.why}</td></tr>`).join("");
+document.getElementById("qBtn").addEventListener("click", () => { qd.hidden = false; document.getElementById("qClose").focus(); });
+const closeQ = () => { qd.hidden = true; document.getElementById("qBtn").focus(); };
+document.getElementById("qClose").addEventListener("click", closeQ);
+qd.addEventListener("click", e => { if (e.target === qd) closeQ(); });
+document.addEventListener("keydown", e => {
+  if (e.key === "Escape") { if (!qd.hidden) closeQ(); else if (drawer.classList.contains("open")) closeSrc(); }
+  if (route() === "links" && drawer.classList.contains("open") === false && qd.hidden && !/input|textarea/i.test(e.target.tagName)) {
+    if (e.key === "ArrowDown" || e.key === "j") { select(cur + 1); e.preventDefault(); }
+    if (e.key === "ArrowUp" || e.key === "k") { select(cur - 1); e.preventDefault(); }
+  }
+});
+
+/* ── auth + routing ── */
+let user = null;
+const route = () => (location.hash || "").replace("#", "");
+document.getElementById("ssoBtn").addEventListener("click", () => {
+  const role = document.querySelector('input[name="role"]:checked').value;
+  document.getElementById("loginForm").hidden = true;
+  document.getElementById("redirecting").hidden = false;
+  setTimeout(() => signIn(role), 900);
+});
+function signIn(role) {
+  user = USERS[role];
+  document.getElementById("login").hidden = true;
+  document.getElementById("app").hidden = false;
+  document.getElementById("meName").textContent = user.name;
+  document.getElementById("meRole").textContent = user.role;
+  document.getElementById("meAv").textContent = user.init;
+  document.getElementById("run").hidden = role === "team";
+  document.getElementById("nav").innerHTML = user.pages.map(p => `<a href="#${p}" data-p="${p}">${PAGES[p]}</a>`).join("");
+  location.hash = user.pages[0];
+  show();
+}
+function show() {
+  if (!user) return;
+  let r = route();
+  if (!PAGES[r]) r = user.pages[0];
+  const allowed = user.pages.includes(r);
+  ["links","ask","mine","denied"].forEach(v => document.getElementById("v-" + v).hidden = true);
+  document.getElementById("v-" + (allowed ? r : "denied")).hidden = false;
+  document.querySelectorAll("#nav a").forEach(a => a.dataset.p === r ? a.setAttribute("aria-current","page") : a.removeAttribute("aria-current"));
+  window.scrollTo(0, 0);
+}
+window.addEventListener("hashchange", show);
+document.getElementById("signOut").addEventListener("click", () => {
+  user = null; history.replaceState(null, "", location.pathname + location.search);
+  document.getElementById("app").hidden = true; document.getElementById("login").hidden = false;
+  document.getElementById("loginForm").hidden = false; document.getElementById("redirecting").hidden = true;
+  document.getElementById("answer").innerHTML = ""; document.getElementById("askInput").value = "";
+  cur = 0; renderList(); renderDetail();
+});
+
+renderList(); renderDetail();
+</script>
+</body>
+</html>

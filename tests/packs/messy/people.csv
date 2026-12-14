@@ -1,0 +1,28 @@
+﻿person_id,name,role,team,manager_id,consent_named_quotes
+K-01,Dana Whitlock,Chief Executive Officer,Leadership,,yes
+K-02,Raj Okonkwo-Patel,Chief Operating Officer,Leadership,K-01,yes
+K-03,Mireille Santos,Finance Director,Leadership,K-01,no
+K-04,Tobias Fenwick,Head of Engineering,Leadership,K-01,Yes
+K-05,Hollis Grant,Head of Customer Care,Leadership,K-01,no
+K-06,Priya Lindqvist,Depot Supervisor,Warehouse,K-02,yes
+K-07,Arlo Mbeki,Warehouse Operative,Warehouse,K-06,no
+K-08,Fenna de Wit,Warehouse Operative,Warehouse,K-06,no
+K-09,Casimir Holt,Warehouse Operative,Warehouse,K-06,yes
+K-10,Wren Abernathy,Forklift Trainer,Warehouse,K-06,no
+K-11,Joaquin Reyes,Care Advisor,Customer Care,K-05,yes
+K-12,Sunniva Brandt,Care Advisor,Customer Care,K-05,no
+K-13,Emeka Lawal,Care Advisor,Customer Care,K-05,No 
+K-14,Ottilie Marsh-Kane,Care Team Lead,Customer Care,K-05,yes
+K-15,Bogdan Iliev,Backend Engineer,Engineering,K-04,no
+K-16,Saoirse Nakamura,Backend Engineer,Engineering,K-04,yes
+K-17,Linus Achterberg,Routing Engineer,Engineering,K-04,no
+K-18,Marisol Quint,Account Manager,Sales,K-01,yes
+K-19,Yusuf Demir,Account Manager,Sales,K-01,no
+K-20,Greta Halvorsen,Payroll Specialist,Finance,K-03,no
+K-21,Ines Carvalho,Driver Liaison,,K-02,no
+K-22,Theo Varga,Warehouse Operative,Warehouse,K-06,maybe
+K-09,Casimir Holt,Warehouse Operative,Warehouse,K-06,yes
+K-23,,Care Advisor,Customer Care,K-05,yes
+K-24,Ruben Oyelaran,Driver,Warehouse,K-99,no
+K-25,Nadia Ferreira,Care Advisor,Customer Care,K-05,no,extra
+K-26,"Ortega, Sam",Account Manager,Sales,K-01

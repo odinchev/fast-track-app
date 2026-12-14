@@ -1,0 +1,82 @@
+[project]
+name = "fast-track-evidence"
+version = "0.1.0"
+description = "Evidence layer: where leadership commitments and team survey answers disagree."
+requires-python = ">=3.12,<3.13"
+dependencies = [
+  "anthropic>=2.20,<3",
+  "fastapi>=0.168",
+  "uvicorn[standard]>=0.57",
+  "pydantic>=2.14,<3",
+  "pydantic-settings>=2.16,<3",
+  "authlib>=1.9.11,<2",
+  "httpx>=0.29",
+  "itsdangerous>=2.2",
+  "pyyaml>=6.0.4",
+  "joserfc>=1.8,<2",
+  "cryptography>=46",
+  "python-multipart>=0.0.20",
+  "python-dotenv>=1.1",
+]
+
+[dependency-groups]
+dev = [
+  "ruff==0.17.7",
+  "mypy==2.4.1",
+  "pytest>=9.2",
+  "pre-commit>=4.7",
+  "types-pyyaml>=6.0.12",
+]
+
+[tool.uv]
+package = false
+
+# ------------------------------------------------------------------ ruff
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+extend-exclude = ["frontend", ".claude/worktrees", "data", "var"]
+
+[tool.ruff.lint]
+select = [
+  "E", "F", "W", "I", "UP", "B", "S", "SIM", "RUF", "DTZ", "T20", "PT", "N",
+  "ASYNC", "BLE", "PIE", "RET",
+]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["S101", "S105", "S106", "S108", "S311", "S603", "S607"]
+"evals/**" = ["T201", "S101"]
+"scripts/**" = ["T201", "S603", "S607"]
+".claude/hooks/**" = ["T201", "S603", "S607"]
+"src/**/__main__.py" = ["T201"]
+"src/**/cli.py" = ["T201"]
+
+# ------------------------------------------------------------------ mypy
+[tool.mypy]
+python_version = "3.12"
+strict = true
+warn_unreachable = true
+plugins = ["pydantic.mypy"]
+mypy_path = "$MYPY_CONFIG_FILE_DIR"
+explicit_package_bases = true
+exclude = ['^frontend/', '^\.claude/worktrees/', '^data/', '^var/']
+
+[[tool.mypy.overrides]]
+module = ["authlib.*"]
+ignore_missing_imports = true
+
+[tool.pydantic-mypy]
+init_forbid_extra = true
+init_typed = true
+warn_required_dynamic_aliases = true
+
+# ------------------------------------------------------------------ pytest
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+addopts = ["-ra", "--strict-markers", "--strict-config"]
+xfail_strict = true
+markers = [
+  "pack: needs the real data pack (FT_PACK_DIR); skipped when it is absent",
+  "live: calls the real Anthropic API; skipped unless FT_RUN_LIVE=1",
+]

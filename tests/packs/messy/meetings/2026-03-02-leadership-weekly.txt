@@ -1,0 +1,11 @@
+﻿MEETING: Leadership weekly
+DATE: Monday 2nd of March, 2026
+ATTENDEES: Dana Whitlock (Chief Executive Officer); Raj Okonkwo-Patel (Chief Operating Officer); Tobias Fenwick (Head of Engineering); Mireille Santos (Finance Director)
+
+[09:00] Dana Whitlock: Routing go-live is today. Tobias?
+[09:01] Tobias Fenwick: We are moving go-live to April. The depots will be told this week.
+[09:02] Dana Whitlock: And training?
+[09:02] Tobias Fenwick: Training will happen in the week before the new date.
+[09:04] Mireille Santos: The hiring budget is still open. The roles were not filled yet.
+[09:05] Dana Whitlock: Let us revisit hiring soon.
+[09:06] Raj Okonkwo-Patel: Overtime this month was in line with plan.

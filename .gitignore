@@ -1,0 +1,49 @@
+# Client data packs & PRD (treat as sensitive client data)
+data/
+lumen-logistics/
+*.pdf
+!docs/*.pdf
+
+# Secrets & local runtime state
+.env
+.env.*
+!.env.example
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+*.sqlite*
+logs/
+traces/
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.venv/
+venv/
+build/
+dist/
+
+# Node / Frontend
+node_modules/
+frontend/dist/
+frontend/.vite/
+
+# Claude Code local worktrees & editor/OS noise
+.claude/worktrees/
+.DS_Store
+Thumbs.db
+
+# Local runtime state, caches and review scratch (never commit)
+var/
+.cache/
+.review/
+evals/out/
+.coverage
+htmlcov/
+.claude/settings.local.json

@@ -1,0 +1,10 @@
+# Normalise line endings: shell scripts and hooks must stay LF on every OS.
+* text=auto eol=lf
+*.sh text eol=lf
+*.pdf binary
+*.png binary
+*.jpg binary
+*.ico binary
+
+# Test packs keep their exact bytes (planted CRLF/BOM are part of the test)
+tests/packs/** -text

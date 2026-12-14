@@ -1,0 +1,67 @@
+# Local hooks only (no third-party hook repos to fetch): install with
+#   uv run pre-commit install --hook-type pre-commit --hook-type pre-push
+default_install_hook_types: [pre-commit, pre-push]
+default_stages: [pre-commit]
+repos:
+  - repo: local
+    hooks:
+      - id: forbidden-files
+        name: block client data, PDFs, secrets and databases
+        entry: uv run --no-sync python scripts/check_ownership.py --staged-forbidden
+        language: system
+        pass_filenames: false
+        always_run: true
+      - id: gitleaks
+        name: gitleaks (pinned, checksum-verified)
+        entry: uv run --no-sync python scripts/gitleaks.py git --pre-commit --redact --staged --verbose
+        language: system
+        pass_filenames: false
+        always_run: true
+      - id: leakscan
+        name: client-text leak scan (staged)
+        entry: uv run --no-sync python scripts/leakscan.py --staged
+        language: system
+        pass_filenames: false
+        always_run: true
+      - id: ruff
+        name: ruff check
+        entry: uv run --no-sync ruff check --force-exclude
+        language: system
+        types_or: [python, pyi]
+      - id: ruff-format
+        name: ruff format
+        entry: uv run --no-sync ruff format --force-exclude
+        language: system
+        types_or: [python, pyi]
+      - id: mypy
+        name: mypy (strict)
+        entry: uv run --no-sync mypy src tests scripts
+        language: system
+        types: [python]
+        pass_filenames: false
+      - id: agent-docs
+        name: CLAUDE.md mirrors AGENTS.md (< 80 lines)
+        entry: uv run --no-sync pytest -q -p no:cacheprovider tests/test_harness.py -k "mirrored"
+        language: system
+        files: ^(CLAUDE|AGENTS)\.md$
+        pass_filenames: false
+      - id: tsc
+        name: frontend typecheck
+        entry: sh -c 'cd frontend && npm run --silent typecheck'
+        language: system
+        files: ^frontend/
+        pass_filenames: false
+      - id: pytest
+        name: pytest
+        entry: uv run --no-sync pytest -q -x -p no:cacheprovider
+        language: system
+        pass_filenames: false
+        always_run: true
+        stages: [pre-push]
+      - id: eval-gate-offline
+        name: eval gate (offline)
+        entry: sh -c 'if [ -f evals/gate.py ]; then uv run --no-sync python -m evals.gate --offline; fi'
+        language: system
+        pass_filenames: false
+        always_run: true
+        stages: [pre-push]

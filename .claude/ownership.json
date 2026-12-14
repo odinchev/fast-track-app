@@ -1,0 +1,85 @@
+{
+  "_comment": "Who may write which paths. Enforced by scripts/hooks/guard_paths.py (Claude Code PreToolUse), scripts/hooks/subagent_gate.py and scripts/check_ownership.py (CI). Globs: ** any depth, * one segment. Orchestrator-only. 'branches' maps worker branch names to agents for the CI ownership check; other branches are orchestrator branches.",
+  "never_write": [
+    "data/**",
+    "**/data/**",
+    "**/*.pdf",
+    ".env",
+    ".env.*",
+    "**/.env",
+    "**/.env.*",
+    "**/*.db",
+    "**/*.db-*",
+    "**/*.sqlite*",
+    "var/**",
+    ".git/**"
+  ],
+  "never_write_except": [
+    "docs/*.pdf",
+    ".env.example"
+  ],
+  "orchestrator_only": [
+    "src/contracts.py",
+    "src/__init__.py",
+    "src/db/**",
+    "pyproject.toml",
+    "uv.lock",
+    ".python-version",
+    "CLAUDE.md",
+    "AGENTS.md",
+    "SPEC.md",
+    "DECISIONS.md",
+    "README.md",
+    "EVALS.md",
+    "DESIGN.md",
+    "AGENT_LOG.md",
+    "PLAN.md",
+    ".claude/**",
+    ".github/**",
+    ".pre-commit-config.yaml",
+    ".gitignore",
+    ".gitattributes",
+    ".env.example",
+    "scripts/**",
+    "tests/conftest.py",
+    "tests/test_contracts.py",
+    "tests/test_harness.py",
+    "run.sh",
+    "STATUS.md",
+    "TASKS.md",
+    "BUILD_TELEMETRY.md",
+    "design/**",
+    "tests/packs/**",
+    ".gitleaks.toml"
+  ],
+  "workers": {
+    "pipeline-worker": [
+      "src/pipeline/**",
+      "tests/test_pipeline.py",
+      "tests/fixtures/**"
+    ],
+    "ai-evals-worker": [
+      "src/ai/**",
+      "evals/**",
+      "tests/test_ai.py"
+    ],
+    "auth-api-worker": [
+      "src/api/**",
+      "src/idp/**",
+      "config/**",
+      "tests/test_security_rbac.py"
+    ],
+    "ui-worker": [
+      "frontend/**"
+    ]
+  },
+  "read_only_agents": [
+    "owasp-reviewer"
+  ],
+  "branches": {
+    "feat/pipeline": "pipeline-worker",
+    "feat/ai-evals": "ai-evals-worker",
+    "feat/auth-api": "auth-api-worker",
+    "feat/ui": "ui-worker"
+  }
+}
