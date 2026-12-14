@@ -8,6 +8,8 @@ Output is counts, statuses and timings only: never quote text, names or answers,
 to paste into a PR. Exit 0 when every check passes, 1 otherwise.
 
 The Ask questions are generic and pack-independent; one live Ask costs a few cents.
+Run it with the same FT_TEAM_MEMBER_PERSON_ID as the app: when it is unset, the member login must
+fail closed (no session) and the script checks that instead.
 """
 
 from __future__ import annotations
@@ -156,6 +158,13 @@ class Smoke:
         self.check(anon == 401, "anonymous: /api/findings needs a session", str(anon))
         for role, email in USERS.items():
             c = self.login(email, password)
+            if role == "team_member" and not os.environ.get("FT_TEAM_MEMBER_PERSON_ID"):
+                code = c.get(f"{self.app}/api/me").status_code
+                self.check(
+                    code == 401, "member: no session without FT_TEAM_MEMBER_PERSON_ID", str(code)
+                )
+                c.close()
+                continue
             if role == "team_member":
                 self.team_member(c)
             else:

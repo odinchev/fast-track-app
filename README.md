@@ -48,12 +48,19 @@ Sign in with one of three demo accounts:
 | `coach@example.com` | coach | the same as ceo |
 | `member@example.com` | team_member | only their own survey answers |
 
+The team member login signs in as exactly one person, set by `FT_TEAM_MEMBER_PERSON_ID`. There
+is no default: without it, `member@example.com` gets no session. For the synthetic pack:
+
+```sh
+FT_TEAM_MEMBER_PERSON_ID=K-12 ./run.sh tests/packs/messy
+```
+
 All three accounts share one demo password, which the provider prints once in the terminal at
 boot. To choose it yourself, set `FT_IDP_DEMO_PASSWORD`. The OIDC client secret, session secret
 and signing keys are generated fresh at every boot.
 
 Configuration (all optional): `FT_DB_PATH` (default `var/fasttrack.db`), `FT_RUN_BUDGET_USD`,
-`FT_APP_BASE_URL`, `FT_OIDC_ISSUER`, `FT_IDP_PORT`. See `src/contracts.py` `Settings`.
+`FT_APP_BASE_URL`, `FT_OIDC_ISSUER`, `FT_IDP_PORT`, `FT_TEAM_MEMBER_PERSON_ID`. See `src/contracts.py` `Settings`.
 
 ## Other commands
 
