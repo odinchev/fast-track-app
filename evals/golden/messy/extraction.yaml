@@ -3,7 +3,7 @@ pack: messy
 items:
 - id: X01
   kind: policy
-  owner_status: named
+  owner_status: unowned
   trap: null
   status: draft
   evidence:
@@ -23,7 +23,7 @@ items:
     text_sha256: 1b2c122c4f8d92b5cc5466fb152bf4a036a59edffc06ad3960109effb5c5dcfe
 - id: X03
   kind: policy
-  owner_status: named
+  owner_status: unowned
   trap: null
   status: draft
   evidence:
@@ -47,7 +47,7 @@ items:
     text_sha256: 236536d93174925bff674d0f2b006517ea4952848a4e6703e445923b5af6526d
 - id: X05
   kind: commitment
-  owner_status: named
+  owner_status: ambiguous
   trap: null
   status: draft
   evidence:
@@ -91,7 +91,7 @@ items:
     text_sha256: 0a43ee3613b52d49b3e7c7465c2b8bf799b9a5eac6a9474797365dc89a49e20e
 - id: X09
   kind: commitment
-  owner_status: named
+  owner_status: unowned
   trap: null
   status: draft
   evidence:
@@ -101,7 +101,7 @@ items:
     text_sha256: 629692cfb76c2aca957649bebb01fbe7f52337a86a8f7f6830b597b3c6c104aa
 - id: X10
   kind: policy
-  owner_status: named
+  owner_status: unowned
   trap: null
   status: draft
   evidence:
@@ -111,7 +111,7 @@ items:
     text_sha256: 656f0cd152939c16299ac17148a2d7463d1af9d6a1d22facea282b6dfcb2f869
 - id: X12
   kind: deferral
-  owner_status: named
+  owner_status: unowned
   trap: parked_item
   status: draft
   evidence:
@@ -131,7 +131,7 @@ items:
     text_sha256: 5f7a4465ebd0c92f3de7c5335e0dfdc306c7f27604c3d92995603a171d81af7d
 - id: X14
   kind: deferral
-  owner_status: named
+  owner_status: ambiguous
   trap: contradicts_earlier_date
   status: draft
   evidence:
@@ -151,7 +151,7 @@ items:
     text_sha256: 395449f68284c2b8f53e85731238758218e89818386ca1f3d881fb33b1a24f1a
 - id: X16
   kind: deferral
-  owner_status: ambiguous
+  owner_status: unowned
   trap: revisit_soon_no_date
   status: draft
   evidence:
@@ -301,7 +301,7 @@ items:
     text_sha256: e09d3b19670260eb097d6071a20935c47cf2f8a301552e69c11bb860e71f106a
 - id: X31
   kind: decision
-  owner_status: named
+  owner_status: unowned
   trap: null
   status: draft
   evidence:

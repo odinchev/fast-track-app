@@ -976,4 +976,6 @@ def test_extract_prompt_states_the_ordered_kind_rule() -> None:
     text = extract.SYSTEM
     assert "first rule that matches wins" in text
     assert text.index("deferral:") < text.index("target if it states") < text.index("policy:")
-    assert PROMPT_VERSION.endswith(".2")
+    assert PROMPT_VERSION.endswith(".3")
+    assert "ACCOUNTABLE" in text
+    assert "cite BOTH the statement turn and the confirming turn" in text

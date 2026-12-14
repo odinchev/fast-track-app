@@ -43,21 +43,21 @@ def _answers(*ids: int) -> list[Ref]:
 
 # (id, kind, owner_status, trap, evidence)
 MESSY_EXTRACTION: list[tuple[str, str, str | None, str | None, list[Ref]]] = [
-    ("X01", "policy", "named", None, _lines(MT, 5)),
+    ("X01", "policy", "unowned", None, _lines(MT, 5)),
     ("X02", "commitment", "named", None, _lines(MT, 6)),
-    ("X03", "policy", "named", None, _lines(MT, 7)),
+    ("X03", "policy", "unowned", None, _lines(MT, 7)),
     ("X04", "commitment", "named", "specific_hiring", _lines(MT, 8, 9)),
-    ("X05", "commitment", "named", None, _lines(MT, 10)),
+    ("X05", "commitment", "ambiguous", None, _lines(MT, 10)),
     ("X06", "commitment", "named", "continuation_line", _lines(MT, 11, 13)),
     ("X07", "commitment", "named", None, _lines(MT, 14)),
     ("X08", "commitment", "unowned", "someone_needs_to", _lines(MT, 15)),
-    ("X09", "commitment", "named", None, _lines(OPS, 6)),
-    ("X10", "policy", "named", None, _lines(OPS, 8)),
-    ("X12", "deferral", "named", "parked_item", _lines(OPS, 11)),
+    ("X09", "commitment", "unowned", None, _lines(OPS, 6)),
+    ("X10", "policy", "unowned", None, _lines(OPS, 8)),
+    ("X12", "deferral", "unowned", "parked_item", _lines(OPS, 11)),
     ("X13", "commitment", "reassigned", "owner_changed", _lines(OPS, 12)),
-    ("X14", "deferral", "named", "contradicts_earlier_date", _lines(MAR, 6)),
+    ("X14", "deferral", "ambiguous", "contradicts_earlier_date", _lines(MAR, 6)),
     ("X15", "commitment", "named", None, _lines(MAR, 8)),
-    ("X16", "deferral", "ambiguous", "revisit_soon_no_date", _lines(MAR, 10)),
+    ("X16", "deferral", "unowned", "revisit_soon_no_date", _lines(MAR, 10)),
     ("X17", "target", None, None, _lines(PLAN, 5)),
     ("X18", "strategy", None, None, _lines(PLAN, 6)),
     ("X19", "strategy", None, None, _lines(PLAN, 7)),
@@ -74,7 +74,7 @@ MESSY_EXTRACTION: list[tuple[str, str, str | None, str | None, list[Ref]]] = [
     ("X30", "strategy", None, None, [(CO, "json:/strategy/4")]),
     # Added on re-check against the kind rule (D-70): both sentences of the line are items, and
     # the strategy document has a "where we play" line.
-    ("X31", "decision", "named", None, _lines(OPS, 6)),
+    ("X31", "decision", "unowned", None, _lines(OPS, 6)),
     ("X32", "strategy", None, None, _lines(STRAT, 4)),
 ]
 MESSY_NEGATIVES: list[Ref] = _lines(MT, 16, 17) + _lines(OPS, 9)  # "Agreed.", hedge, status

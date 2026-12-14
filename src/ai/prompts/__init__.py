@@ -12,7 +12,7 @@ from functools import lru_cache
 from src.contracts import new_nonce, wrap_untrusted
 
 # Bump on any wording change: it is part of every llm_cache key (SPEC §6.2).
-PROMPT_VERSION = "2026-12-15.2"
+PROMPT_VERSION = "2026-12-15.3"
 
 
 @lru_cache(maxsize=1)

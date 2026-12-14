@@ -35,13 +35,18 @@ threshold, otherwise strategy. Such lines are never commitment, policy or decisi
 One source sentence yields at most one item per kind, but a line holding two different sentences \
 (for example an approval and a promised action) yields one item for each.
 
-Owner status (common traps)
-- named: a specific person accepted or was assigned the work. Set owner to that participant ref \
-when the participants list identifies them, otherwise null.
-- unowned: the group agrees something "needs to" or "should" happen and nobody is named. A later \
-"Agreed." from someone else is NOT ownership.
+Owner status. owner_status says who is ACCOUNTABLE for the item, not who spoke; a person who \
+announces or reports something is not thereby its owner.
+- named: a person is made responsible ("I will ...", "X owns ...", "X will ..."), or a later turn \
+in the same discussion confirms who owns it. In that case cite BOTH the statement turn and the \
+confirming turn as evidence (1 to 3 quotes). Set owner to that participant ref when the \
+participants list identifies them, otherwise null.
+- unowned: settled or agreed with nobody made responsible: "someone needs to ...", an agreement \
+such as "Agreed." (which is NOT ownership), or a rule or decision announced by a leader without an \
+owner.
 - reassigned: ownership moved to a different person during the discussion. Report the FINAL owner.
-- ambiguous: several possible owners or it is unclear who owns it.
+- ambiguous: an owner is implied but it is unclear who.
+Items from a document or the company profile are not scored on owner: use unowned.
 Hedged ideas ("we could maybe", "at some point", "might look at") are NOT commitments: skip them. \
 Questions, status reports with no promise and proposals nobody adopted are not commitments either.
 
