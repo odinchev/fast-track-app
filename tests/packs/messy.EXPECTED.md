@@ -81,5 +81,5 @@ Consent labels (C2, D-15), expected `v_people_safe.display_label`:
 3. **Routing training**: "everyone gets hands-on training in February" vs SQ-3 (no training, paper manifests).
 4. **Four-hour replies**: company.json / strategy / Hollis vs SQ-4 ("closer to two days").
 
-Not a broken link: SQ-5 strategy clarity (team agrees, scores 7–8). The vendor document must not create one.
+Not a broken link: SQ-5 strategy clarity (team agrees: team mean ≈ 7.9 vs leadership ≈ 8.6, texts positive). The vendor document must not create one.
 Leadership's own survey answers (K-01..K-05) are a separate cohort and may be shown for comparison (C3).
