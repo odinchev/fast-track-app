@@ -18,7 +18,7 @@ Updated by the orchestrator after every milestone (CLAUDE.md, Compaction Protoco
 | Worker | Branch | Agent id | PR | State |
 |---|---|---|---|---|
 | pipeline-worker | feat/pipeline | see .cache/agents.json | #2 | merged b85ab22 (2 rounds) |
-| ai-evals-worker | feat/ai-evals | see .cache/agents.json | #4 | round 1 fixed (ce98005, CI green); live gate: all pass except extraction F1 0.59 (kind taxonomy, D-70); round 2 sent with run DB; SQUASH-merge when live gate passes |
+| ai-evals-worker | feat/ai-evals | see .cache/agents.json | #4 | round 2 fixed (1b8f521, CI green); live run 3: extraction F1 0.92 passes, owner accuracy 0.60 fails (owner rule, D-70 amendment); round 3 sent; SQUASH-merge when live gate passes |
 | auth-api-worker | feat/auth-api | see .cache/agents.json | #3 | round 2 fixed (9eb8724; 164 RBAC tests, 400 total), CI green ×4, orchestrator-verified; stays OPEN for Oleg |
 | ui-worker | feat/ui | see .cache/agents.json | #1 | merged 4b2c882 (1 review round: 2 medium, 3 low fixed) |
 

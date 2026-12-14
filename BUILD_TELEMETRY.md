@@ -21,6 +21,7 @@ answers or numbers from the real pack; counts and durations only.
 | 2026-12-14 | owasp-reviewer (Opus) | review PR #4 + re-review PR #3 | n/a | n/a | PR #4: 2 high (18 items incl. orchestrator's); PR #3: 1 new medium |
 | 2026-12-14 | auth-api-worker (Sonnet 5.5) | PR #3 review round 2 fixes | 7.7 min, 12 tool calls | 295k tokens (cumulative) | 164 RBAC tests, 400 total, CI green, left open |
 | 2026-12-14 | ai-evals-worker (Sonnet 5.5) | PR #4 review round 1 fixes (18 items) | 17.5 min, 60 tool calls | 254k tokens | 61 AI tests, CI green; live gate: extraction F1 only |
+| 2026-12-14 | ai-evals-worker (Sonnet 5.5) | PR #4 round 2: kind rule, relabel, re-record tool | 10.8 min, 26 tool calls | 294k tokens (cumulative) | CI green; live gate: owner accuracy only |
 
 ## Harness catches (bad output stopped before review)
 | When | Gate | What it caught | Fixed by |
@@ -55,3 +56,4 @@ answers or numbers from the real pack; counts and durations only.
 |---|---|---|---|---|---|
 | 2026-12-14 | synthetic messy | live eval gate (derive + 7 Ask) | 0.123 | p50 2.3 s / p95 15.5 s per call | 38 calls: extract 6, analyze 6, synthesize 1, judge 7, ask 18 |
 | 2026-12-14 | synthetic messy | live eval gate, PR #4 round 1 fixes | 0.111 | p50 2.0 s / p95 9.5 s per call; 73 s wall | 36 calls; 6 findings published; only extraction F1 fails (0.59, kind disagreements; D-70) |
+| 2026-12-14 | synthetic messy | live eval gate, PR #4 round 2 (kind rule) | 0.133 | p50 1.8 s / p95 9.0 s per call | 39 calls; extraction F1 0.92 (any-kind 1.0); owner accuracy 0.60 fails (speaker vs accountable owner; D-70 amendment) |
