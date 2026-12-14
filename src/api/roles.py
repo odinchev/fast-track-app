@@ -1,18 +1,44 @@
-"""Loads `config/roles.yaml`: the e-mail -> role allowlist (D-31)."""
+"""Loads `config/roles.yaml`: the e-mail -> role (+ person) allowlist (D-31, D-36).
+
+Format::
+
+    roles:
+      ceo@example.com: ceo
+      coach@example.com: coach
+      member1@example.com: {role: team_member, person_id: K-12}
+
+Every `team_member` entry MUST carry its own `person_id`, and no two entries may share one, so two
+team members can never see the same person's answers. The committed file uses only ids of the
+synthetic pack (`tests/packs/messy`); for a real pack, point `FT_ROLE_MAP` at a file outside the
+repository.
+
+The file is re-read when its modification time changes (`RoleDirectory`), so removing an e-mail or
+changing a role takes effect without a restart. A file that becomes unreadable keeps the last good
+map and is reported (class name only); start-up with a bad file refuses to run.
+"""
 
 from __future__ import annotations
 
+import threading
+from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 import yaml
 
-from src.contracts import Role
+from src.contracts import Role, TraceEvent, utc_now_iso
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 
 
 class RoleMapError(RuntimeError):
-    """The role file is missing or malformed. Fixed messages only."""
+    """The role file is missing or malformed. Fixed messages only (never the file's content)."""
+
+
+@dataclass(frozen=True, slots=True)
+class RoleEntry:
+    role: Role
+    person_id: str | None = None  # team_member only
 
 
 def resolve_path(path: Path) -> Path:
@@ -20,7 +46,27 @@ def resolve_path(path: Path) -> Path:
     return path if path.is_absolute() else PROJECT_ROOT / path
 
 
-def load_role_map(path: Path) -> dict[str, Role]:
+def _entry(raw: Any) -> RoleEntry:
+    if isinstance(raw, dict):
+        extra = set(raw) - {"role", "person_id"}
+        if extra or "role" not in raw:
+            raise RoleMapError("role map entry must have 'role' and optionally 'person_id'")
+        role_value, person = raw["role"], raw.get("person_id")
+    else:
+        role_value, person = raw, None
+    try:
+        role = Role(str(role_value))
+    except ValueError as exc:
+        raise RoleMapError("role map contains an unknown role") from exc
+    person_id = str(person).strip() if person is not None else None
+    if role is Role.TEAM_MEMBER and not person_id:
+        raise RoleMapError("every team_member entry needs a person_id")
+    if role is not Role.TEAM_MEMBER and person_id:
+        raise RoleMapError("only team_member entries carry a person_id")
+    return RoleEntry(role, person_id)
+
+
+def load_role_map(path: Path) -> dict[str, RoleEntry]:
     target = resolve_path(path)
     try:
         data = yaml.safe_load(target.read_text(encoding="utf-8"))
@@ -29,14 +75,59 @@ def load_role_map(path: Path) -> dict[str, Role]:
     entries = data.get("roles") if isinstance(data, dict) else None
     if not isinstance(entries, dict) or not entries:
         raise RoleMapError("role map must contain a non-empty 'roles' mapping")
-    mapping: dict[str, Role] = {}
-    for email, role in entries.items():
-        try:
-            mapping[str(email).strip().lower()] = Role(str(role))
-        except ValueError as exc:
-            raise RoleMapError("role map contains an unknown role") from exc
+    mapping: dict[str, RoleEntry] = {}
+    for email, raw in entries.items():
+        key = str(email).strip().lower()
+        if key in mapping:
+            raise RoleMapError("role map lists an e-mail twice")
+        mapping[key] = _entry(raw)
+    people = [e.person_id for e in mapping.values() if e.person_id]
+    if len(people) != len(set(people)):
+        raise RoleMapError("two team members map to the same person_id")
     return mapping
 
 
-def role_for(mapping: dict[str, Role], email: str) -> Role | None:
+def role_for(mapping: dict[str, RoleEntry], email: str) -> RoleEntry | None:
     return mapping.get(email.strip().lower())
+
+
+class RoleDirectory:
+    """The current role map, reloaded when the file's mtime changes."""
+
+    def __init__(self, path: Path) -> None:
+        self._path = resolve_path(path)
+        self._lock = threading.Lock()
+        self._mapping = load_role_map(self._path)  # raises on a bad file: refuse to start
+        self._stamp = self._mtime()
+
+    def _mtime(self) -> int | None:
+        try:
+            return self._path.stat().st_mtime_ns
+        except OSError:
+            return None
+
+    def lookup(self, email: str) -> RoleEntry | None:
+        self._refresh()
+        return role_for(self._mapping, email)
+
+    def _refresh(self) -> None:
+        stamp = self._mtime()
+        if stamp == self._stamp:
+            return
+        with self._lock:
+            if stamp == self._stamp:
+                return
+            self._stamp = stamp
+            try:
+                self._mapping = load_role_map(self._path)
+            except RoleMapError as exc:  # keep the last good map; say so without the content
+                from src.api.middleware import emit
+
+                emit(
+                    TraceEvent(
+                        event="error",
+                        ts=utc_now_iso(),
+                        stage="role_reload",
+                        error_type=type(exc).__name__,
+                    )
+                )

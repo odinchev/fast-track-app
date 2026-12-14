@@ -1,7 +1,7 @@
 """Local OpenID Connect provider for demos and tests (SPEC §9, D-51/D-52).
 
 Scope: authorization-code flow only, one registered client, three demo users. It is NOT a
-production IdP (shared per-boot demo password, in-memory state, localhost only): production swaps
+production IdP (per-boot demo passwords, in-memory state, localhost only): production swaps
 it for a managed provider by changing `FT_OIDC_ISSUER`.
 
 Security decisions, in one place:
@@ -41,16 +41,17 @@ from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Resp
 from joserfc import jwt
 from joserfc.jwk import KeySet, RSAKey
 
+from src.api.clients import client_address
 from src.contracts import Settings
 from src.idp.page import CARRIED, error_page, login_page
-from src.idp.users import USERS_BY_EMAIL, DemoUser
+from src.idp.users import DEMO_USERS, USERS_BY_EMAIL, DemoUser
 
 CODE_TTL_SECONDS = 60
 ACCESS_TOKEN_TTL_SECONDS = 300
 ID_TOKEN_TTL_SECONDS = 300
 CSRF_COOKIE = "ft_idp_csrf"
-MAX_FAILED_PER_ACCOUNT = 5  # failures per account per minute before it is locked
-MAX_FAILED_GLOBAL = 300  # high ceiling across all accounts per minute
+MAX_FAILED_PER_ACCOUNT = 5  # failures per (client, account) per minute before that pair locks
+MAX_FAILED_PER_CLIENT = 30  # failures per client address per minute, across all accounts
 LOCK_BASE_SECONDS = 30  # first lock; doubles with every further lock, capped
 LOCK_MAX_SECONDS = 300
 
@@ -65,12 +66,18 @@ class IdpConfigError(RuntimeError):
     """Raised at start-up when the provider cannot run safely (e.g. no client secret)."""
 
 
-def resolve_demo_password(settings: Settings) -> tuple[str, bool]:
-    """Pinned `FT_IDP_DEMO_PASSWORD`, or a fresh per-boot value. Returns (password, generated)."""
+def resolve_demo_passwords(settings: Settings) -> tuple[dict[str, str], bool]:
+    """One password PER ACCOUNT, fresh at every boot. Returns (email -> password, generated).
+
+    A single shared password would let anyone holding the member's password sign in as the CEO.
+    `FT_IDP_DEMO_PASSWORD`, when an operator pins it (tests, e2e), applies to every account: that
+    is an explicit opt-in to one shared password. Per-account pinning needs new Settings fields
+    (CCR).
+    """
     pinned = settings.idp_demo_password.get_secret_value()
     if pinned:
-        return pinned, False
-    return secrets.token_urlsafe(12), True
+        return {u.email: pinned for u in DEMO_USERS}, False
+    return {u.email: secrets.token_urlsafe(12) for u in DEMO_USERS}, True
 
 
 @dataclass(frozen=True, slots=True)
@@ -117,7 +124,8 @@ def _no_store(response: Response) -> Response:
 def create_idp(
     settings: Settings | None = None,
     *,
-    demo_password: str | None = None,
+    demo_passwords: Mapping[str, str] | None = None,
+    trust_forwarded_for: bool = False,
     clock: Clock = time.time,
     id_token_ttl: int = ID_TOKEN_TTL_SECONDS,
     mutate_claims: Callable[[dict[str, Any]], dict[str, Any]] | None = None,
@@ -128,9 +136,11 @@ def create_idp(
     client_secret = cfg.oidc_client_secret.get_secret_value()
     if not client_secret:
         raise IdpConfigError("FT_OIDC_CLIENT_SECRET must be set (run.sh generates one per boot)")
-    password = demo_password if demo_password is not None else resolve_demo_password(cfg)[0]
-    if not password:
-        raise IdpConfigError("the demo password must not be empty")
+    passwords = (
+        dict(demo_passwords) if demo_passwords is not None else resolve_demo_passwords(cfg)[0]
+    )
+    if any(not passwords.get(u.email) for u in DEMO_USERS):
+        raise IdpConfigError("every demo account needs a non-empty password")
 
     issuer = cfg.oidc_issuer.rstrip("/")
     client_id = cfg.oidc_client_id
@@ -142,8 +152,7 @@ def create_idp(
     key_set = KeySet([key])
     codes: dict[str, _Code] = {}
     access_tokens: dict[str, _AccessToken] = {}
-    failed_global: deque[float] = deque()
-    failed_by_account: dict[str, deque[float]] = {}
+    failures: dict[str, deque[float]] = {}  # "<client>|<account>" and "<client>|*"
     locked_until: dict[str, float] = {}
     strikes: dict[str, int] = {}
 
@@ -177,32 +186,40 @@ def create_idp(
     def problem(message: str, status: int = 400) -> HTMLResponse:
         return page(lambda nonce: error_page(nonce, message), status)
 
-    def throttled_globally(now: float) -> bool:
-        while failed_global and failed_global[0] <= now - 60:
-            failed_global.popleft()
-        return len(failed_global) >= MAX_FAILED_GLOBAL
+    def throttled(client: str, account: str, now: float) -> bool:
+        return (
+            locked_until.get(f"{client}|{account}", 0.0) > now
+            or locked_until.get(f"{client}|*", 0.0) > now
+        )
 
-    def register_failure(account: str, now: float) -> None:
-        """Per-account lockout with exponential backoff (30 s, 60 s, ... 5 min), plus the global
-        ceiling above. Keys are the submitted e-mail, so guessing at many names is bounded too."""
-        failed_global.append(now)
-        recent = failed_by_account.setdefault(account, deque())
+    def hit(key: str, limit: int, now: float, *, backoff: bool) -> None:
+        recent = failures.setdefault(key, deque())
         while recent and recent[0] <= now - 60:
             recent.popleft()
         recent.append(now)
-        if len(recent) >= MAX_FAILED_PER_ACCOUNT:
-            strikes[account] = strikes.get(account, 0) + 1
-            wait = min(LOCK_MAX_SECONDS, LOCK_BASE_SECONDS * 2 ** (strikes[account] - 1))
-            locked_until[account] = now + wait
-            recent.clear()
-        if len(locked_until) > 256:  # forget expired locks (strikes survive for backoff)
-            for name in [n for n, t in locked_until.items() if t <= now]:
-                del locked_until[name]
-        if len(failed_by_account) > 1024:  # bound memory: forget idle, unlocked accounts
-            for name in [n for n, d in failed_by_account.items() if not d or d[-1] <= now - 60]:
+        if len(recent) < limit:
+            return
+        strikes[key] = strikes.get(key, 0) + 1
+        wait = LOCK_BASE_SECONDS * 2 ** (strikes[key] - 1) if backoff else 60
+        locked_until[key] = now + min(LOCK_MAX_SECONDS, wait)
+        recent.clear()
+
+    def register_failure(client: str, account: str, now: float) -> None:
+        """Failures are counted per (client address, account), plus a ceiling per client.
+
+        Nothing is global and nothing is per account alone: a flood from one address can lock only
+        that address, never the real user signing in from somewhere else (no lockout DoS).
+        """
+        hit(f"{client}|{account}", MAX_FAILED_PER_ACCOUNT, now, backoff=True)
+        hit(f"{client}|*", MAX_FAILED_PER_CLIENT, now, backoff=False)
+        if len(failures) > 2048:  # bound memory: forget idle, unlocked keys
+            for name in [k for k, d in failures.items() if not d or d[-1] <= now - 60]:
                 if locked_until.get(name, 0.0) <= now:
-                    failed_by_account.pop(name, None)
+                    failures.pop(name, None)
                     strikes.pop(name, None)
+        if len(locked_until) > 2048:
+            for name in [k for k, t in locked_until.items() if t <= now]:
+                del locked_until[name]
 
     def parse_authz(params: Mapping[str, str]) -> _AuthzRequest | None:
         """Validate an authorization request. None means: refuse (never redirect)."""
@@ -321,13 +338,15 @@ def create_idp(
             return problem("The sign-in request is not valid.")
         now = clock()
         account = form.get("email", "")[:100].lower()
-        if locked_until.get(account, 0.0) > now or throttled_globally(now):
+        client = client_address(request.scope, trust_forwarded=trust_forwarded_for)
+        if throttled(client, account, now):
             return problem("Too many attempts. Wait a while and try again.", 429)
         user = USERS_BY_EMAIL.get(form.get("email", ""))
         # Always run the password comparison so unknown accounts and bad passwords look alike.
-        password_ok = _equal(form.get("password", ""), password)
+        expected = passwords[user.email] if user is not None else secrets.token_urlsafe(12)
+        password_ok = _equal(form.get("password", ""), expected)
         if user is None or not password_ok:
-            register_failure(account, now)
+            register_failure(client, account, now)
             csrf = secrets.token_urlsafe(24)
             response = page(
                 lambda nonce: login_page(
@@ -435,4 +454,4 @@ def create_idp(
     return app
 
 
-__all__ = ["IdpConfigError", "create_idp", "resolve_demo_password"]
+__all__ = ["IdpConfigError", "create_idp", "resolve_demo_passwords"]

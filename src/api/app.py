@@ -30,9 +30,11 @@ from src.api.middleware import (
     TraceMiddleware,
 )
 from src.api.ratelimit import RateLimiter
-from src.api.roles import PROJECT_ROOT, load_role_map, resolve_path
+from src.api.roles import PROJECT_ROOT, RoleDirectory
+from src.api.slots import SlotPool
 from src.contracts import ASK_RATE_LIMIT_PER_MINUTE, AskEngine, Settings
 
+AUTH_LIMIT_PER_MINUTE = 30  # /auth/login + /auth/callback hits per client address
 ENGINE_THREADS = 4
 ENGINE_TIMEOUT_SECONDS = 60.0  # outer bound on one Ask answer (LLM06)
 FRONTEND_DIST = PROJECT_ROOT / "frontend" / "dist"
@@ -97,6 +99,7 @@ def create_app(
     ask_engine: AskEngine | None = None,
     oidc_transport: Any | None = None,
     frontend_dist: Path | None = None,
+    trust_forwarded_for: bool = False,
 ) -> FastAPI:
     """Build the app. Extra keyword arguments exist for tests: an in-process IdP transport and a
     frontend directory."""
@@ -118,13 +121,16 @@ def create_app(
 
     app.state.settings = cfg
     app.state.db = db
-    app.state.roles = load_role_map(resolve_path(cfg.role_map))
+    app.state.roles = RoleDirectory(cfg.role_map)  # refuses to start on a bad file
     app.state.oauth = auth.build_oauth(cfg, oidc_transport)
+    app.state.trust_forwarded_for = trust_forwarded_for
+    app.state.auth_limiter = RateLimiter(AUTH_LIMIT_PER_MINUTE)
     app.state.ask_limiter = RateLimiter(ASK_RATE_LIMIT_PER_MINUTE)
     app.state.engine_provider = engine_provider
     app.state.engine_timeout = ENGINE_TIMEOUT_SECONDS
     # Ask runs on its own small thread budget so abandoned engine threads cannot starve the
     # shared pool that serves every other route.
+    app.state.engine_slots = SlotPool(ENGINE_THREADS)  # freed by the thread itself
     app.state.engine_limiter = anyio.CapacityLimiter(ENGINE_THREADS)
     app.state.served_spans = {}  # session key -> (expiry, span ids shown as Ask evidence) (D-67)
 

@@ -12,7 +12,9 @@ Checks performed before a session exists (all must pass, otherwise nothing is cr
 4. ID token signature (JWKS of the discovery document), `iss`, `aud`, `exp`, `iat`, `at_hash`;
 5. we re-assert `iss` equals the configured issuer and `email_verified` is true;
 6. the verified e-mail is in `config/roles.yaml`, else 403 and no session (D-31);
-7. a team member gets the person from `FT_TEAM_MEMBER_PERSON_ID` (D-36).
+7. a team member gets the person named in THEIR OWN roles.yaml entry (D-36); a missing person
+   means no session.
+8. /auth/login and /auth/callback are rate-limited per client address.
 
 Tokens never reach the browser, a URL, a log or the database: only the claims we need are read,
 and the token response is dropped. Login failures are reported as `{"error": code}` and never
@@ -30,8 +32,9 @@ from fastapi import APIRouter, HTTPException, Request
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse, RedirectResponse, Response
 
+from src.api.clients import client_address
 from src.api.middleware import emit
-from src.api.roles import role_for
+from src.api.roles import RoleEntry
 from src.api.sessions import COOKIE_NAME, create_session, delete_session, hash_token
 from src.contracts import Principal, Role, Settings, TraceEvent, utc_now_iso
 
@@ -85,8 +88,19 @@ def _fail(request: Request, error_type: str, code: str, status: int) -> JSONResp
     return JSONResponse({"error": code}, status_code=status)
 
 
+def _limit_client(request: Request) -> None:
+    """Per-client budget for the login endpoints (keyed on the client address, never on a name)."""
+    key = client_address(request.scope, trust_forwarded=request.app.state.trust_forwarded_for)
+    retry = request.app.state.auth_limiter.check(key)
+    if retry is not None:
+        raise HTTPException(
+            status_code=429, detail="rate_limited", headers={"Retry-After": str(retry)}
+        )
+
+
 @router.get("/auth/login")
 async def login(request: Request) -> Response:
+    _limit_client(request)
     settings: Settings = request.app.state.settings
     if not settings.oidc_client_secret.get_secret_value():
         raise HTTPException(status_code=503, detail="auth_not_configured")
@@ -102,19 +116,19 @@ async def login(request: Request) -> Response:
 
 
 def _make_session(
-    settings: Settings, db: Any, role: Role, presented_cookie: str | None
+    settings: Settings, db: Any, entry: RoleEntry, presented_cookie: str | None
 ) -> tuple[str | None, str | None]:
     """Create the session row. Returns (cookie, None) or (None, error code)."""
     conn: sqlite3.Connection = db.connect()
     try:
         person_id: str | None = None
-        if role is Role.TEAM_MEMBER:
-            person_id = _team_member_person(conn, settings)
+        if entry.role is Role.TEAM_MEMBER:
+            person_id = _person_if_present(conn, entry.person_id)
             if person_id is None:
                 return None, "team_member_unavailable"
         cookie = create_session(
             conn,
-            Principal(role=role, person_id=person_id),
+            Principal(role=entry.role, person_id=person_id),
             ttl_minutes=settings.session_ttl_minutes,
             replacing=presented_cookie,
         )
@@ -123,24 +137,20 @@ def _make_session(
         conn.close()
 
 
-def _team_member_person(conn: sqlite3.Connection, settings: Settings) -> str | None:
-    """D-36 (fail closed): ONLY the person configured in `FT_TEAM_MEMBER_PERSON_ID`.
-
-    There is deliberately no fallback to "the first non-leadership person": that would show a real
-    employee's answers to whoever signs in as the demo team member. Unset or unknown means no
-    session (`team_member_unavailable`).
-    """
-    if not settings.team_member_person_id:
+def _person_if_present(conn: sqlite3.Connection, person_id: str | None) -> str | None:
+    """D-36 (fail closed): the person comes ONLY from this e-mail's own roles.yaml entry, and must
+    exist in `v_people_safe`. No default, no fallback to anybody else."""
+    if not person_id:
         return None
     row = conn.execute(
-        "SELECT person_id FROM v_people_safe WHERE person_id = ?",
-        (settings.team_member_person_id,),
+        "SELECT person_id FROM v_people_safe WHERE person_id = ?", (person_id,)
     ).fetchone()
     return str(row["person_id"]) if row else None
 
 
 @router.get("/auth/callback")
 async def callback(request: Request) -> Response:
+    _limit_client(request)
     settings: Settings = request.app.state.settings
     oauth: OAuth = request.app.state.oauth
     issuer = settings.oidc_issuer.rstrip("/")
@@ -163,12 +173,12 @@ async def callback(request: Request) -> Response:
     except Exception as exc:  # noqa: BLE001 - fail closed; only the class name is logged
         return _fail(request, type(exc).__name__, "login_failed", 400)
 
-    role = role_for(request.app.state.roles, email)
-    if role is None:
+    entry = request.app.state.roles.lookup(email)
+    if entry is None:
         return _fail(request, "UnknownEmail", "forbidden", 403)
 
     cookie, error = await run_in_threadpool(
-        _make_session, settings, request.app.state.db, role, request.cookies.get(COOKIE_NAME)
+        _make_session, settings, request.app.state.db, entry, request.cookies.get(COOKIE_NAME)
     )
     if cookie is None:
         return _fail(request, "NoTeamMemberPerson", error or "login_failed", 503)

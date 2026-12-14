@@ -31,6 +31,7 @@ from src.api import evidence
 from src.api.db import Database
 from src.api.deps import Authenticated, Conn, EvidencePrincipal, TeamMemberPrincipal
 from src.api.middleware import MAX_BODY_BYTES, emit
+from src.api.slots import SlotPool
 from src.contracts import (
     EVIDENCE_ROLES,
     AskAnswer,
@@ -222,16 +223,24 @@ def _recorded_cost(conn: sqlite3.Connection, request_id: str) -> float:
 
 
 def _run_engine(
-    db: Database, engine: AskEngine, body: AskRequest, principal: Principal, request_id: str
+    db: Database,
+    engine: AskEngine,
+    body: AskRequest,
+    principal: Principal,
+    request_id: str,
+    slots: SlotPool,
 ) -> AskAnswer:
     """The engine gets its OWN connection, opened and closed in the worker thread. If the request
     times out and the thread is abandoned, it can still finish its llm_calls/cost writes without
     touching (or being cut off by the closing of) the request's connection."""
-    own = db.connect()
     try:
-        return engine.answer(own, body, principal, request_id=request_id)
+        own = db.connect()
+        try:
+            return engine.answer(own, body, principal, request_id=request_id)
+        finally:
+            own.close()
     finally:
-        own.close()
+        slots.release()  # only now: until the thread ends, its model calls may still be spending
 
 
 @router.post("/api/ask", response_model=AskAnswer)
@@ -264,12 +273,21 @@ async def ask(
         return JSONResponse({"error": "invalid_request"}, status_code=422)
 
     engine: AskEngine = request.app.state.engine_provider()
+    slots: SlotPool = request.app.state.engine_slots
+    if not slots.try_acquire():  # every slot is held by a running (or abandoned) engine thread
+        return JSONResponse({"error": "busy"}, status_code=503, headers={"Retry-After": "5"})
     began = time.perf_counter()
     try:
         with anyio.fail_after(request.app.state.engine_timeout):
             answer = await anyio.to_thread.run_sync(
                 functools.partial(
-                    _run_engine, request.app.state.db, engine, body, principal, request_id
+                    _run_engine,
+                    request.app.state.db,
+                    engine,
+                    body,
+                    principal,
+                    request_id,
+                    slots,
                 ),
                 abandon_on_cancel=True,
                 limiter=request.app.state.engine_limiter,

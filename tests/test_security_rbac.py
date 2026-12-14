@@ -19,6 +19,7 @@ import hashlib
 import html
 import json
 import logging
+import os
 import re
 import secrets
 import sqlite3
@@ -76,8 +77,21 @@ BASE = "http://localhost:8000"
 ISSUER = "http://localhost:5556"
 CLIENT_SECRET = "test-only-client-secret"
 SESSION_SECRET = "test-only-session-secret"
-DEMO_PASSWORD = "test-only-password"
-ROLES_FILE = PROJECT_ROOT / "config" / "roles.yaml"
+EMAILS = (
+    "ceo@example.com",
+    "coach@example.com",
+    "member1@example.com",
+    "member2@example.com",
+)
+PASSWORDS = {e: f"test-only-pw-{i}-{e.split('@')[0]}" for i, e in enumerate(EMAILS)}  # one each
+ROLES_FILE = PROJECT_ROOT / "config" / "roles.yaml"  # the committed file (synthetic-pack ids)
+TEST_ROLES = (
+    "roles:\n"
+    "  ceo@example.com: ceo\n"
+    "  coach@example.com: coach\n"
+    "  member1@example.com: {role: team_member, person_id: P-903}\n"
+    "  member2@example.com: {role: team_member, person_id: P-904}\n"
+)
 CSRF = {"Origin": BASE, "X-FT-CSRF": "1"}
 
 MEMBER_PERSON = "P-903"  # first non-leadership person of the synthetic pack
@@ -150,8 +164,9 @@ def make_stack(
 ) -> Iterator[StackFactory]:
     monkeypatch.setenv("FT_OIDC_CLIENT_SECRET", CLIENT_SECRET)
     monkeypatch.setenv("FT_SESSION_SECRET", SESSION_SECRET)
-    monkeypatch.setenv("FT_IDP_DEMO_PASSWORD", DEMO_PASSWORD)
-    monkeypatch.delenv("FT_TEAM_MEMBER_PERSON_ID", raising=False)
+    monkeypatch.delenv("FT_IDP_DEMO_PASSWORD", raising=False)
+    default_roles = tmp_path / "roles.yaml"
+    default_roles.write_text(TEST_ROLES, encoding="utf-8")
     db_path = tmp_path / "fasttrack.db"
     target = sqlite3.connect(db_path)
     seeded_db.backup(target)
@@ -162,25 +177,25 @@ def make_stack(
         *,
         base_url: str = BASE,
         issuer: str = ISSUER,
-        role_map: Path = ROLES_FILE,
+        role_map: Path | None = None,
         respond: Callable[[AskRequest, str], AskAnswer] | None = None,
         idp_issuer: str | None = None,
         idp_clock: Callable[[], float] = time.time,
         mutate_claims: Callable[[dict[str, Any]], dict[str, Any]] | None = None,
         transport_wrapper: Callable[[httpx2.AsyncBaseTransport], httpx2.AsyncBaseTransport]
         | None = None,
-        team_member_person_id: str | None = MEMBER_PERSON,
     ) -> Stack:
         settings = Settings(
             _env_file=None,
             db_path=db_path,
             app_base_url=base_url,
             oidc_issuer=issuer,
-            role_map=role_map,
-            team_member_person_id=team_member_person_id,
+            role_map=role_map or default_roles,
         )
         idp_settings = settings.model_copy(update={"oidc_issuer": idp_issuer or issuer})
-        idp = create_idp(idp_settings, clock=idp_clock, mutate_claims=mutate_claims)
+        idp = create_idp(
+            idp_settings, demo_passwords=PASSWORDS, clock=idp_clock, mutate_claims=mutate_claims
+        )
         transport: httpx2.AsyncBaseTransport = httpx2.ASGITransport(app=idp)
         if transport_wrapper is not None:
             transport = transport_wrapper(transport)
@@ -485,9 +500,13 @@ def test_s2_healthz_is_open(stack: Stack) -> None:
 
 def test_s2_role_file_maps_known_emails_and_rejects_unknown_ones() -> None:
     mapping = load_role_map(ROLES_FILE)
-    assert role_for(mapping, "CEO@example.com ") is Role.CEO
-    assert role_for(mapping, "coach@example.com") is Role.COACH
-    assert role_for(mapping, "member@example.com") is Role.TEAM_MEMBER
+    assert (entry := role_for(mapping, "CEO@example.com ")) is not None and entry.role is Role.CEO
+    assert (
+        entry := role_for(mapping, "coach@example.com")
+    ) is not None and entry.role is Role.COACH
+    assert (
+        entry := role_for(mapping, "member1@example.com")
+    ) is not None and entry.role is Role.TEAM_MEMBER
     assert role_for(mapping, "stranger@example.com") is None
 
 
@@ -970,13 +989,14 @@ def idp_login(
     params: dict[str, str],
     *,
     email: str = "ceo@example.com",
-    password: str = DEMO_PASSWORD,
+    password: str | None = None,
 ) -> httpx2.Response:
     """What a browser does at the IdP: GET the login page, then POST the form."""
     page = idp_client.get("/authorize", params=params)
     assert page.status_code == 200
     form = _hidden_fields(page.text)
-    return idp_client.post("/authorize", data={**form, "email": email, "password": password})
+    chosen = password if password is not None else PASSWORDS.get(email, "x")
+    return idp_client.post("/authorize", data={**form, "email": email, "password": chosen})
 
 
 def code_from(response: httpx2.Response) -> str:
@@ -1000,7 +1020,7 @@ def exchange(idp_client: TestClient, code: str, verifier: str, **overrides: str)
 def browser_login(
     stack: Stack,
     email: str,
-    password: str = DEMO_PASSWORD,
+    password: str | None = None,
     *,
     tamper: Callable[[dict[str, str]], dict[str, str]] | None = None,
     callback_tamper: Callable[[dict[str, str]], dict[str, str]] | None = None,
@@ -1047,7 +1067,8 @@ def test_s8_every_boot_has_a_new_signing_key(make_stack: StackFactory) -> None:
     [
         ("ceo@example.com", "ceo", None),
         ("coach@example.com", "coach", None),
-        ("member@example.com", "team_member", "Courier"),
+        ("member1@example.com", "team_member", "Courier"),
+        ("member2@example.com", "team_member", "Tom Reed"),
     ],
 )
 def test_s8_happy_path_for_each_demo_user(
@@ -1117,41 +1138,105 @@ def test_s8_login_rotates_the_session(stack: Stack) -> None:
     assert stack.client.get("/api/me").status_code == 200
 
 
-def test_s8_team_member_without_a_configured_person_gets_no_session(
-    make_stack: StackFactory,
+def _roles_file(tmp_path: Path, body: str) -> Path:
+    path = tmp_path / "custom_roles.yaml"
+    path.write_text("roles:\n" + body, encoding="utf-8")
+    return path
+
+
+def test_s8_team_member_whose_person_is_missing_gets_no_session(
+    make_stack: StackFactory, tmp_path: Path
 ) -> None:
-    """Fail closed (D-36): no fallback to a real employee."""
-    stack = make_stack(team_member_person_id=None)
-    response = browser_login(stack, "member@example.com")
+    """Fail closed (D-36): a person that is not in v_people_safe means no session."""
+    roles = _roles_file(
+        tmp_path,
+        "  ceo@example.com: ceo\n  member1@example.com: {role: team_member, person_id: P-000}\n",
+    )
+    stack = make_stack(role_map=roles)
+    response = browser_login(stack, "member1@example.com")
     assert response.status_code == 503
     assert response.json() == {"error": "team_member_unavailable"}
     assert "ft_session" not in response.headers.get("set-cookie", "")
     assert stack.client.get("/api/me").status_code == 401
-    assert stack.client.get("/api/me/responses").status_code == 401
     conn = stack.conn()
     assert conn.execute("SELECT COUNT(*) FROM sessions").fetchone()[0] == 0
     conn.close()
 
 
-def test_s8_configured_team_member_person_works(stack: Stack) -> None:
-    browser_login(stack, "member@example.com")
-    scores = [r["score"] for r in stack.client.get("/api/me/responses").json()]
-    assert scores == [2, 3]  # P-903, the configured person
+@pytest.mark.parametrize(
+    "body",
+    [
+        "  m1@example.com: team_member\n",  # no person id
+        "  m1@example.com: {role: team_member}\n",
+        "  m1@example.com: {role: team_member, person_id: ''}\n",
+        "  a@example.com: {role: team_member, person_id: P-903}\n"
+        "  b@example.com: {role: team_member, person_id: P-903}\n",  # same person twice
+        "  c@example.com: {role: ceo, person_id: P-903}\n",  # only members carry a person
+        "  c@example.com: ceo\n  C@example.com: coach\n",  # same e-mail twice
+        "  c@example.com: {role: ceo, extra: 1}\n",
+    ],
+)
+def test_s8_a_bad_role_file_stops_start_up(
+    make_stack: StackFactory, tmp_path: Path, body: str
+) -> None:
+    roles = _roles_file(tmp_path, body)
+    with pytest.raises(RoleMapError):
+        make_stack(role_map=roles)
 
 
-def test_s8_team_member_person_can_be_pinned_by_environment(make_stack: StackFactory) -> None:
-    stack = make_stack(team_member_person_id="P-904")
-    browser_login(stack, "member@example.com")
-    assert stack.client.get("/api/me").json()["display_label"] == "Tom Reed"
+def test_s8_the_committed_role_file_is_valid_and_uses_only_synthetic_pack_ids() -> None:
+    mapping = load_role_map(ROLES_FILE)
+    people = (PROJECT_ROOT / "tests" / "packs" / "messy" / "people.csv").read_text("utf-8-sig")
+    known = {line.split(",")[0] for line in people.splitlines()[1:]}
+    persons = [e.person_id for e in mapping.values() if e.person_id]
+    assert len(persons) >= 2 and set(persons) <= known
+    assert {e.role for e in mapping.values()} == {Role.CEO, Role.COACH, Role.TEAM_MEMBER}
 
 
-def test_s8_team_member_login_fails_closed_for_an_unknown_person(make_stack: StackFactory) -> None:
-    stack = make_stack(team_member_person_id="P-000")
-    response = browser_login(stack, "member@example.com")
-    assert response.status_code == 503
-    assert response.json() == {"error": "team_member_unavailable"}
-    assert "ft_session" not in response.headers.get("set-cookie", "")
-    assert stack.client.get("/api/me").status_code == 401
+def test_two_members_signed_in_at_once_each_see_only_their_own_answers(stack: Stack) -> None:
+    other = TestClient(stack.app, base_url=BASE, follow_redirects=False)
+    stack2 = Stack(
+        stack.app, stack.idp, stack.settings, stack.db_path, stack.engine, other,
+        TestClient(stack.idp, base_url=ISSUER, follow_redirects=False),
+    )  # fmt: skip
+    browser_login(stack, "member1@example.com")
+    browser_login(stack2, "member2@example.com")
+    first = stack.client.get("/api/me/responses").json()
+    second = stack2.client.get("/api/me/responses").json()
+    assert [r["score"] for r in first] == [2, 3]  # P-903
+    assert [r["score"] for r in second] == [3, 2]  # P-904
+    assert first != second
+    assert stack.client.get("/api/me").json()["display_label"] == "Courier"
+    assert stack2.client.get("/api/me").json()["display_label"] == "Tom Reed"
+    conn = stack.conn()
+    people = {
+        r["person_id"]
+        for r in conn.execute("SELECT person_id FROM sessions WHERE person_id IS NOT NULL")
+    }
+    conn.close()
+    assert people == {"P-903", "P-904"}
+
+
+def test_a_member_cannot_reach_another_members_answers_by_any_route(stack: Stack) -> None:
+    member1 = stack.as_role(Role.TEAM_MEMBER, "P-903")
+    own_texts = [r["answer_text"] for r in member1.get("/api/me/responses").json()]
+    p904_answer = "We revisit the same decision every Monday."
+    assert p904_answer not in json.dumps(own_texts)
+    attempts = [
+        ("GET", "/api/me/responses?person_id=P-904"),
+        ("GET", "/api/me/responses?email=member2@example.com"),
+        ("GET", "/api/findings"),
+        ("GET", f"/api/spans/{SPAN_ANSWER_UNCITED}/source"),  # P-904's answer span
+        ("GET", f"/api/spans/{SPAN_ANSWER_MEMBER}/source"),
+        ("GET", "/api/runs/latest"),
+        ("GET", "/api/quarantine"),
+    ]
+    for method, path in attempts:
+        response = member1.request(method, path, headers={"X-Person-Id": "P-904"})
+        assert p904_answer not in response.text, path
+        if not path.startswith("/api/me"):
+            assert response.status_code == 403, path
+    assert post_ask(member1).status_code == 403
 
 
 def test_s8_logout_after_login_ends_the_session(stack: Stack) -> None:
@@ -1219,12 +1304,177 @@ def test_s8_lockout_backs_off_and_then_expires(make_stack: StackFactory) -> None
     assert idp_login(stack.idp_client, params).status_code == 303
 
 
-def test_s8_global_failure_ceiling(stack: Stack) -> None:
+def _other_client(stack: Stack, address: str) -> TestClient:
+    return TestClient(stack.idp, base_url=ISSUER, client=(address, 4000), follow_redirects=False)
+
+
+def test_s8_a_flood_from_one_client_cannot_lock_anyone_else_out(stack: Stack) -> None:
+    """The lockout DoS: wrong guesses for the CEO from one address must not stop the CEO."""
+    attacker = _other_client(stack, "203.0.113.7")
     params = _authz_params(_pkce()[1])
-    for i in range(300):
-        idp_login(stack.idp_client, params, email=f"nobody{i}@example.com", password="bad")
-    assert idp_login(stack.idp_client, params, email="nobody-new@example.com").status_code == 429
-    assert idp_login(stack.idp_client, params).status_code == 429  # the ceiling covers everyone
+    statuses = [
+        idp_login(attacker, params, email="ceo@example.com", password="guess").status_code
+        for _ in range(8)
+    ]
+    assert statuses == [401] * 5 + [429] * 3  # the flooding client is throttled
+    assert idp_login(attacker, params, email="ceo@example.com").status_code == 429
+    victim = _other_client(stack, "198.51.100.20")
+    assert idp_login(victim, params, email="ceo@example.com").status_code == 303  # unaffected
+    # the flood does not even lock the account for the SAME address's other accounts' guesses
+    assert idp_login(attacker, params, email="coach@example.com").status_code == 303
+
+
+def test_s8_the_per_client_ceiling_covers_many_accounts_but_only_that_client(
+    stack: Stack,
+) -> None:
+    attacker = _other_client(stack, "203.0.113.9")
+    params = _authz_params(_pkce()[1])
+    for i in range(30):
+        idp_login(attacker, params, email=f"nobody{i}@example.com", password="bad")
+    assert idp_login(attacker, params, email="coach@example.com").status_code == 429
+    assert idp_login(stack.idp_client, params, email="coach@example.com").status_code == 303
+
+
+def test_s8_x_forwarded_for_is_ignored_unless_configured(stack: Stack) -> None:
+    attacker = _other_client(stack, "203.0.113.11")
+    params = _authz_params(_pkce()[1])
+    for i in range(6):  # a spoofed header must not give a fresh budget per request
+        idp_login_headers(attacker, params, {"X-Forwarded-For": f"10.0.0.{i}"})
+    assert idp_login(attacker, params, email="ceo@example.com").status_code == 429
+
+
+def idp_login_headers(client: TestClient, params: dict[str, str], headers: dict[str, str]) -> None:
+    page = client.get("/authorize", params=params, headers=headers)
+    form = _hidden_fields(page.text)
+    client.post(
+        "/authorize",
+        data={**form, "email": "ceo@example.com", "password": "bad"},
+        headers=headers,
+    )
+
+
+def test_s8_a_trusted_proxy_header_separates_clients_when_configured(
+    make_stack: StackFactory,
+) -> None:
+    probe = make_stack()
+    idp = create_idp(probe.settings, demo_passwords=PASSWORDS, trust_forwarded_for=True)
+    proxy = TestClient(idp, base_url=ISSUER, client=("127.0.0.1", 1), follow_redirects=False)
+    params = _authz_params(_pkce()[1])
+    for _ in range(5):
+        idp_login_headers(proxy, params, {"X-Forwarded-For": "203.0.113.50"})
+    locked = proxy.get("/authorize", params=params, headers={"X-Forwarded-For": "203.0.113.50"})
+    form = _hidden_fields(locked.text)
+    attacker = proxy.post(
+        "/authorize",
+        data={**form, "email": "ceo@example.com", "password": PASSWORDS["ceo@example.com"]},
+        headers={"X-Forwarded-For": "203.0.113.50"},
+    )
+    assert attacker.status_code == 429
+    other = idp_login_via(proxy, params, "203.0.113.51")
+    assert other == 303  # same proxy address, different real client
+
+
+def idp_login_via(client: TestClient, params: dict[str, str], forwarded: str) -> int:
+    headers = {"X-Forwarded-For": forwarded}
+    page = client.get("/authorize", params=params, headers=headers)
+    form = _hidden_fields(page.text)
+    data = {**form, "email": "ceo@example.com", "password": PASSWORDS["ceo@example.com"]}
+    return client.post("/authorize", data=data, headers=headers).status_code
+
+
+def test_the_apps_login_endpoints_are_rate_limited_per_client(stack: Stack) -> None:
+    flooder = TestClient(
+        stack.app, base_url=BASE, client=("203.0.113.30", 1), follow_redirects=False
+    )
+    codes = [flooder.get("/auth/login").status_code for _ in range(32)]
+    assert codes[:30] == [302] * 30 and codes[30:] == [429, 429]
+    assert flooder.get("/auth/callback?code=x&state=y").status_code == 429
+    assert flooder.get("/auth/login").json() == {"error": "rate_limited"}
+    victim = TestClient(
+        stack.app, base_url=BASE, client=("198.51.100.5", 1), follow_redirects=False
+    )
+    assert victim.get("/auth/login").status_code == 302  # another client is not affected
+    spoof = TestClient(stack.app, base_url=BASE, client=("203.0.113.30", 1), follow_redirects=False)
+    assert spoof.get("/auth/login", headers={"X-Forwarded-For": "1.2.3.4"}).status_code == 429
+
+
+def test_role_file_changes_apply_without_a_restart(
+    make_stack: StackFactory, tmp_path: Path
+) -> None:
+    roles = _roles_file(tmp_path, "  ceo@example.com: ceo\n  coach@example.com: coach\n")
+    stack = make_stack(role_map=roles)
+    assert browser_login(stack, "coach@example.com").status_code == 303
+    roles.write_text("roles:\n  ceo@example.com: ceo\n", encoding="utf-8")
+    os.utime(roles, (time.time() + 5, time.time() + 5))
+    denied = browser_login(stack, "coach@example.com")
+    assert denied.status_code == 403
+    roles.write_text(
+        "roles:\n  ceo@example.com: ceo\n  coach@example.com: ceo\n  x:\n", encoding="utf-8"
+    )
+    os.utime(roles, (time.time() + 10, time.time() + 10))  # malformed: the last good map stays
+    assert browser_login(stack, "ceo@example.com").status_code == 303
+    assert browser_login(stack, "coach@example.com").status_code == 403
+
+
+def test_a_timed_out_ask_keeps_its_slot_until_the_thread_really_finishes(
+    make_stack: StackFactory,
+) -> None:
+    release = threading.Event()
+    started = threading.Event()
+
+    def blocked(request: AskRequest, request_id: str) -> AskAnswer:
+        started.set()
+        release.wait(10)
+        return StubAskEngine().answer(
+            sqlite3.connect(":memory:"), request, Principal(role=Role.CEO), request_id=request_id
+        )
+
+    stack = make_stack(respond=blocked)
+    stack.app.state.engine_timeout = 0.2
+    body = post_ask(stack.as_role(Role.CEO)).json()
+    assert started.is_set() and body["status"] == "error"  # timed out ...
+    assert stack.app.state.engine_slots.in_use == 1  # ... but the thread still holds its slot
+    release.set()
+    for _ in range(100):
+        if stack.app.state.engine_slots.in_use == 0:
+            break
+        time.sleep(0.05)
+    assert stack.app.state.engine_slots.in_use == 0  # freed by the thread, in finally
+
+
+def test_the_fifth_concurrent_ask_gets_503_busy(make_stack: StackFactory) -> None:
+    release = threading.Event()
+    running = threading.Semaphore(0)
+
+    def blocked(request: AskRequest, request_id: str) -> AskAnswer:
+        running.release()
+        release.wait(10)
+        return StubAskEngine().answer(
+            sqlite3.connect(":memory:"), request, Principal(role=Role.CEO), request_id=request_id
+        )
+
+    stack = make_stack(respond=blocked)
+    stack.app.state.engine_timeout = 30
+    results: list[int] = []
+
+    def fire() -> None:
+        client = stack.as_role(Role.CEO)
+        results.append(post_ask(client).status_code)
+
+    threads = [threading.Thread(target=fire) for _ in range(4)]
+    for t in threads:
+        t.start()
+    for _ in range(4):
+        assert running.acquire(timeout=10)  # four engines are really running
+    fifth = post_ask(stack.as_role(Role.COACH))
+    assert fifth.status_code == 503 and fifth.json() == {"error": "busy"}
+    assert fifth.headers["retry-after"]
+    release.set()
+    for t in threads:
+        t.join(15)
+    assert sorted(results) == [200] * 4
+    assert stack.app.state.engine_slots.in_use == 0
+    assert post_ask(stack.as_role(Role.CEO)).status_code == 200  # capacity is back
 
 
 def test_s8_replayed_code_is_refused(stack: Stack) -> None:
@@ -1282,7 +1532,7 @@ def test_s8_wrong_redirect_uri_is_refused_without_redirecting(stack: Stack) -> N
             data={
                 **_authz_params(challenge, redirect_uri=bad),
                 "email": "ceo@example.com",
-                "password": DEMO_PASSWORD,
+                "password": PASSWORDS["ceo@example.com"],
                 "csrf": "x",
             },
         )
@@ -1329,7 +1579,7 @@ def test_s8_authorize_page_escapes_input_and_sets_a_strict_csp(stack: Stack) -> 
     csp = page.headers["content-security-policy"]
     assert "default-src 'none'" in csp and "frame-ancestors 'none'" in csp
     assert "script-src" not in csp and "'unsafe-inline'" not in csp
-    for email in ("ceo@example.com", "coach@example.com", "member@example.com"):
+    for email in EMAILS:
         assert email in page.text
     assert page.headers["cache-control"] == "no-store"
     assert [c.split("=")[0] for c in page.headers.get_list("set-cookie")] == ["ft_idp_csrf"]
@@ -1340,7 +1590,7 @@ def test_s8_login_form_needs_its_csrf_token(stack: Stack) -> None:
     params = _authz_params(challenge)
     page = stack.idp_client.get("/authorize", params=params)
     form = _hidden_fields(page.text)
-    base = {**form, "email": "ceo@example.com", "password": DEMO_PASSWORD}
+    base = {**form, "email": "ceo@example.com", "password": PASSWORDS["ceo@example.com"]}
     assert stack.idp_client.post("/authorize", data={**base, "csrf": "forged"}).status_code == 400
     stack.idp_client.cookies.clear()
     assert stack.idp_client.post("/authorize", data=base).status_code == 400  # no cookie at all
@@ -1385,21 +1635,21 @@ def test_s8_code_expires_after_60_seconds(make_stack: StackFactory) -> None:
 def test_s8_id_token_claims_and_userinfo(stack: Stack) -> None:
     verifier, challenge = _pkce()
     params = _authz_params(challenge)
-    code = code_from(idp_login(stack.idp_client, params, email="member@example.com"))
+    code = code_from(idp_login(stack.idp_client, params, email="member1@example.com"))
     tokens = exchange(stack.idp_client, code, verifier).json()
     keys = KeySet.import_key_set(stack.idp_client.get("/jwks").json())
     decoded = jwt.decode(tokens["id_token"], keys, algorithms=["RS256"])
     claims = decoded.claims
     assert claims["iss"] == ISSUER and claims["aud"] == "fasttrack"
-    assert claims["nonce"] == params["nonce"] and claims["email"] == "member@example.com"
-    assert claims["email_verified"] is True and claims["name"] == "Demo Team Member"
+    assert claims["nonce"] == params["nonce"] and claims["email"] == "member1@example.com"
+    assert claims["email_verified"] is True and claims["name"] == "Demo Member One"
     assert claims["exp"] - claims["iat"] == 300
     left_half = hashlib.sha256(tokens["access_token"].encode()).digest()[:16]
     assert claims["at_hash"] == base64.urlsafe_b64encode(left_half).rstrip(b"=").decode()
     info = stack.idp_client.get(
         "/userinfo", headers={"Authorization": f"Bearer {tokens['access_token']}"}
     )
-    assert info.json()["email"] == "member@example.com"
+    assert info.json()["email"] == "member1@example.com"
     assert stack.idp_client.get("/userinfo").status_code == 401
     bad = stack.idp_client.get("/userinfo", headers={"Authorization": "Bearer nope"})
     assert bad.status_code == 401
@@ -1498,21 +1748,59 @@ def test_s8_idp_refuses_to_start_without_a_client_secret(monkeypatch: pytest.Mon
     assert idp_main([]) == 2
 
 
-def test_s8_demo_password_is_generated_per_boot_when_unset(
+def test_s8_every_account_has_its_own_password_per_boot(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    from src.idp import resolve_demo_password
+    from src.idp import resolve_demo_passwords
 
     monkeypatch.setenv("FT_OIDC_CLIENT_SECRET", CLIENT_SECRET)
     monkeypatch.delenv("FT_IDP_DEMO_PASSWORD", raising=False)
     settings = Settings(_env_file=None)
-    first, generated = resolve_demo_password(settings)
-    second, _ = resolve_demo_password(settings)
-    assert generated and first != second and len(first) >= 12
-    monkeypatch.setenv("FT_IDP_DEMO_PASSWORD", DEMO_PASSWORD)
-    pinned, generated = resolve_demo_password(Settings(_env_file=None))
-    assert (pinned, generated) == (DEMO_PASSWORD, False)
+    first, generated = resolve_demo_passwords(settings)
+    second, _ = resolve_demo_passwords(settings)
+    assert generated and set(first) == set(EMAILS)
+    assert len(set(first.values())) == len(EMAILS)  # all different
+    assert not set(first.values()) & set(second.values())  # and new at every boot
+    assert all(len(p) >= 12 for p in first.values())
+    monkeypatch.setenv("FT_IDP_DEMO_PASSWORD", "test-only-pinned")
+    pinned, generated = resolve_demo_passwords(Settings(_env_file=None))
+    assert not generated and set(pinned.values()) == {"test-only-pinned"}  # explicit opt-in
     assert capsys.readouterr().out == ""  # nothing printed by the library code
+
+
+def test_s8_one_accounts_password_does_not_open_another_account(stack: Stack) -> None:
+    params = _authz_params(_pkce()[1])
+    member_pw = PASSWORDS["member1@example.com"]
+    assert (
+        idp_login(stack.idp_client, params, email="ceo@example.com", password=member_pw).status_code
+        == 401
+    )
+    assert idp_login(stack.idp_client, params, email="member1@example.com").status_code == 303
+    ceo_pw = PASSWORDS["ceo@example.com"]
+    assert (
+        idp_login(stack.idp_client, params, email="coach@example.com", password=ceo_pw).status_code
+        == 401
+    )
+
+
+def test_s8_the_banner_prints_each_password_once_and_logs_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    import src.idp.__main__ as entry
+
+    monkeypatch.setenv("FT_OIDC_CLIENT_SECRET", CLIENT_SECRET)
+    monkeypatch.delenv("FT_IDP_DEMO_PASSWORD", raising=False)
+    shown: dict[str, Any] = {}
+    monkeypatch.setattr("uvicorn.run", lambda app, **kw: shown.update(kw))
+    caplog.set_level(logging.DEBUG)
+    assert entry.main([]) == 0
+    out = capsys.readouterr().out
+    for email in EMAILS:
+        assert out.count(email) == 1
+    assert len(re.findall(r"\s[A-Za-z0-9_-]{16}\s", out + " ")) == len(EMAILS)
+    assert caplog.records == [] and shown["access_log"] is False
 
 
 def test_s8_the_idp_logs_nothing(stack: Stack, caplog: pytest.LogCaptureFixture) -> None:

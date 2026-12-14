@@ -1,6 +1,7 @@
 """`python -m src.idp [--wait-ready]`: run the local OIDC provider, or wait until it is up.
 
-The generated demo password is printed ONCE to this terminal (D-59). It is a banner, not a log
+The generated demo passwords (one per account) are printed ONCE to this terminal (D-59). It is a
+banner, not a log
 line: it never goes through `logging`, and it dies with the process.
 """
 
@@ -14,7 +15,7 @@ import httpx
 import uvicorn
 
 from src.contracts import Settings
-from src.idp.server import IdpConfigError, create_idp, resolve_demo_password
+from src.idp.server import IdpConfigError, create_idp, resolve_demo_passwords
 from src.idp.users import DEMO_USERS
 
 WAIT_TIMEOUT_SECONDS = 30
@@ -49,19 +50,21 @@ def main(argv: list[str] | None = None) -> int:
         print("OIDC provider did not become ready within 30 s", file=sys.stderr)
         return 1
 
-    password, generated = resolve_demo_password(settings)
+    passwords, generated = resolve_demo_passwords(settings)
     try:
-        app = create_idp(settings, demo_password=password)
+        app = create_idp(settings, demo_passwords=passwords)
     except IdpConfigError as exc:  # fixed messages only: never customer text
         print(f"src.idp: {exc}", file=sys.stderr)
         return 2
 
     print(f"Local OIDC provider: {settings.oidc_issuer}", flush=True)
-    print("Demo accounts: " + ", ".join(u.email for u in DEMO_USERS), flush=True)
     if generated:
-        print(f"Demo password (this boot only): {password}", flush=True)
+        print("Demo accounts (each has its own password; this boot only):", flush=True)
+        for user in DEMO_USERS:
+            print(f"  {user.email}  {passwords[user.email]}", flush=True)
     else:
-        print("Demo password: set by FT_IDP_DEMO_PASSWORD", flush=True)
+        print("Demo accounts: " + ", ".join(u.email for u in DEMO_USERS), flush=True)
+        print("Demo password: pinned by FT_IDP_DEMO_PASSWORD (shared by every account)", flush=True)
     uvicorn.run(app, host=HOST, port=settings.idp_port, access_log=False, log_level="warning")
     return 0
 
