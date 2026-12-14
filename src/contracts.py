@@ -43,7 +43,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 # --------------------------------------------------------------------------- versions & storage
 
-CONTRACT_VERSION: Final = "0.2.0"
+CONTRACT_VERSION: Final = "0.2.2"
 SCHEMA_VERSION: Final = "1"
 SCHEMA_PATH: Final = Path(__file__).resolve().parent / "db" / "schema.sql"
 MIN_SQLITE_VERSION: Final = (3, 44, 0)
@@ -111,6 +111,9 @@ ASK_SEARCH_MAX_RESULTS: Final = 12
 ASK_CONTEXT_MAX_WINDOW: Final = 3  # neighbouring lines either side for get_context
 RUN_BUDGET_USD_DEFAULT: Final = 2.00  # derive aborts past this
 ASK_BUDGET_USD_DEFAULT: Final = 0.25  # one Ask answer aborts past this
+# Input caps (0.2.2, PR #2 review): a pack is untrusted input.
+MAX_PACK_FILE_BYTES: Final = 20 * 1024 * 1024
+MAX_JSON_DEPTH: Final = 32
 K_ANON_MIN_GROUP: Final = 3  # must match the literal 3 in v_question_stats
 LOW_SCORE_MAX: Final = 4  # scores <= this count as "low" (must match v_question_stats)
 SCORE_MIN: Final = 1
@@ -272,6 +275,7 @@ class QuarantineRule(StrEnum):
 
     FILE_MISSING = "file.missing"  # required file absent -> run fails (people, survey files)
     FILE_UNKNOWN = "file.unknown_kind"  # not part of the pack layout -> rejected
+    FILE_TOO_LARGE = "file.too_large"  # over MAX_PACK_FILE_BYTES -> rejected unread (0.2.2)
     FILE_ENCODING = "file.encoding"  # not valid UTF-8 -> whole file rejected (D-03)
     FILE_EMPTY = "file.empty"
     CSV_MALFORMED = "csv.malformed"  # parser error -> file rejected
@@ -777,6 +781,9 @@ class SourceLine(_Frozen):
     time: str | None
     text: str  # redacted text
     is_focus: bool
+    # Added in 0.2.1 (CCR from the PR #1 review): D-18 and C4 apply to context lines too.
+    sensitive: bool = False  # collapse like a sensitive quote
+    lang: Literal["en", "non_en"] = "en"
 
 
 class SourceDrawer(_Frozen):
