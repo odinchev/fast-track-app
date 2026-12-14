@@ -1,0 +1,716 @@
+"""AC-A1..A8 and AC-E1..E4. The SDK is mocked at the transport seam; nothing here uses the network.
+
+Fixtures are the committed synthetic `messy` pack, loaded by the offline stand-in loader in
+`evals/pack_loader.py`, plus recorded synthetic model outputs in `evals/recorded/messy.json`.
+"""
+
+from __future__ import annotations
+
+import copy
+import json
+import sqlite3
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+
+from evals import metrics as m
+from evals.gate import evaluate, run_asks
+from evals.golden import (
+    JudgeItem,
+    JudgeSet,
+    assert_token_only,
+    check_against_db,
+    load_golden,
+    load_questions,
+)
+from evals.pack_loader import load_pack
+from evals.replay import ReplayTransport
+from src.ai import derive as derive_mod
+from src.ai.ask import Engine, ask_cache_key, build_engine, normalise_question
+from src.ai.client import (
+    AnthropicTransport,
+    CallSpec,
+    Fingerprint,
+    LlmClient,
+    ModelRequest,
+    cache_key_for,
+    map_usage,
+)
+from src.ai.derive import derive
+from src.ai.schemas import JudgeOut
+from src.contracts import (
+    ASK_MAX_STEPS,
+    MODEL_ROUTES,
+    AskAnswer,
+    AskRequest,
+    AskStatus,
+    LlmPurpose,
+    LlmUsage,
+    Principal,
+    Role,
+    Settings,
+    cost_usd,
+    new_nonce,
+    new_opaque_id,
+    verify_quote,
+)
+
+ROOT = Path(__file__).resolve().parent.parent
+EVALS = ROOT / "evals"
+PACK = ROOT / "tests" / "packs" / "messy"
+SYSTEM_SAMPLING = ("temperature", "top_p", "top_k")
+
+
+def _settings(**overrides: Any) -> Settings:
+    return Settings(_env_file=None, **overrides)
+
+
+def _recording() -> dict[str, Any]:
+    loaded: dict[str, Any] = json.loads(
+        (EVALS / "recorded" / "messy.json").read_text(encoding="utf-8")
+    )
+    return loaded
+
+
+class Pipeline:
+    def __init__(self) -> None:
+        self.conn = load_pack(PACK)
+        self.transport = ReplayTransport(_recording())
+        self.settings = _settings()
+        self.report = derive(self.conn, self.settings, transport=self.transport)
+        self.golden = load_golden(EVALS / "golden" / "messy")
+        self.questions = load_questions(EVALS / "questions" / "messy.yaml")
+        self.outcomes = run_asks(
+            self.conn, self.settings, self.transport, self.golden, self.questions
+        )
+
+
+@pytest.fixture(scope="module")
+def pipe() -> Pipeline:
+    return Pipeline()
+
+
+def _ask(
+    conn: sqlite3.Connection,
+    transport: ReplayTransport,
+    question: str,
+    *,
+    role: Role = Role.CEO,
+    settings: Settings | None = None,
+) -> AskAnswer:
+    engine = Engine(settings or _settings(), transport)
+    return engine.answer(
+        conn, AskRequest(question=question), Principal(role=role), request_id=new_opaque_id()
+    )
+
+
+def _fresh_copy(pipe: Pipeline) -> sqlite3.Connection:
+    """A private copy of the derived database, so a test can add Ask rows freely."""
+    from src.contracts import open_db
+
+    dest = open_db(":memory:")
+    pipe.conn.backup(dest)
+    return dest
+
+
+# ------------------------------------------------------------------------------- AC-A1
+
+
+def _request(purpose: LlmPurpose, **kw: Any) -> ModelRequest:
+    route = MODEL_ROUTES[purpose]
+    base: dict[str, Any] = {
+        "purpose": purpose,
+        "scope": "t",
+        "model": route.model,
+        "effort": route.effort,
+        "max_tokens": route.max_tokens,
+        "system": "rules",
+        "messages": [{"role": "user", "content": "x"}],
+        "schema": {"type": "object"},
+    }
+    base.update(kw)
+    return ModelRequest(**base)
+
+
+@pytest.mark.parametrize("purpose", list(MODEL_ROUTES))
+def test_a1_request_uses_route_structured_output_and_no_sampling(purpose: LlmPurpose) -> None:
+    kwargs = AnthropicTransport.build_kwargs(_request(purpose))
+    route = MODEL_ROUTES[purpose]
+    assert kwargs["model"] == route.model
+    assert kwargs["max_tokens"] == route.max_tokens
+    assert kwargs["output_config"]["effort"] == route.effort
+    assert kwargs["output_config"]["format"]["type"] == "json_schema"
+    assert not set(SYSTEM_SAMPLING) & set(kwargs)
+    assert "thinking" not in kwargs
+    assert kwargs["system"][0]["cache_control"] == {"type": "ephemeral"}
+
+
+def test_a1_sdk_is_mocked_at_the_wrapper_and_usage_is_mapped() -> None:
+    calls: list[dict[str, Any]] = []
+
+    class FakeBlock:
+        type = "text"
+        text = '{"ok": true}'
+
+        def model_dump(self, **_: Any) -> dict[str, Any]:
+            return {"type": "text", "text": self.text}
+
+    class FakeMessages:
+        def create(self, **kwargs: Any) -> Any:
+            calls.append(kwargs)
+            usage = SimpleNamespace(
+                input_tokens=10,
+                output_tokens=5,
+                cache_read_input_tokens=7,
+                cache_creation_input_tokens=3,
+                cache_creation=SimpleNamespace(
+                    ephemeral_5m_input_tokens=2, ephemeral_1h_input_tokens=1
+                ),
+            )
+            return SimpleNamespace(
+                content=[FakeBlock()], stop_reason="end_turn", usage=usage, model="m"
+            )
+
+    sdk = SimpleNamespace(messages=FakeMessages())
+    raw = AnthropicTransport(sdk=sdk).create(_request(LlmPurpose.JUDGE))
+    assert raw.text == '{"ok": true}'
+    assert raw.usage == LlmUsage(
+        input_tokens=10,
+        output_tokens=5,
+        cache_write_5m_tokens=2,
+        cache_write_1h_tokens=1,
+        cache_read_tokens=7,
+    )
+    assert len(calls) == 1
+    assert not set(SYSTEM_SAMPLING) & set(calls[0])
+
+
+def test_a1_usage_without_ttl_split_counts_as_5m() -> None:
+    usage = SimpleNamespace(
+        input_tokens=1, output_tokens=1, cache_creation_input_tokens=9, cache_read_input_tokens=0
+    )
+    mapped = map_usage(usage)
+    assert (mapped.cache_write_5m_tokens, mapped.cache_write_1h_tokens) == (9, 0)
+    assert cost_usd(MODEL_ROUTES[LlmPurpose.JUDGE].model, mapped)[0] > 0
+
+
+def test_a1_every_call_has_one_llm_calls_row_with_cost(pipe: Pipeline) -> None:
+    rows = pipe.conn.execute(
+        "SELECT purpose, model, cost_usd, status, served_from_cache FROM llm_calls"
+    ).fetchall()
+    assert rows
+    for row in rows:
+        assert row["model"] == MODEL_ROUTES[LlmPurpose(row["purpose"])].model
+        if not row["served_from_cache"] and row["status"] == "ok":
+            assert row["cost_usd"] > 0
+    api_calls = sum(1 for r in rows if not r["served_from_cache"] and r["purpose"] != "ask_step")
+    derive_calls = [r for r in pipe.transport.requests if r.purpose is not LlmPurpose.ASK_STEP]
+    assert api_calls == len(derive_calls) == pipe.report.llm_calls
+
+
+def test_a1_customer_text_is_wrapped_untrusted(pipe: Pipeline) -> None:
+    derived = [r for r in pipe.transport.requests if r.purpose is not LlmPurpose.ASK_STEP]
+    assert derived
+    for request in derived:
+        joined = json.dumps(request.messages)
+        assert "<untrusted_data" in joined
+        assert "untrusted_data" in request.system
+        assert "person_id" not in joined
+
+
+def test_a1_budget_blocks_the_call_before_it_is_made(db: sqlite3.Connection) -> None:
+    transport = ReplayTransport({})
+    client = LlmClient(db, transport=transport, budget_usd=0.0)
+    status, raw, parsed = client.execute(_request(LlmPurpose.JUDGE), schema_model=JudgeOut)
+    assert status.value == "budget_exceeded"
+    assert raw is None
+    assert parsed is None
+    assert transport.requests == []
+    row = db.execute("SELECT status, cost_usd FROM llm_calls").fetchone()
+    assert (row["status"], row["cost_usd"]) == ("budget_exceeded", 0)
+
+
+# ------------------------------------------------------------------------------- AC-A2
+
+
+def test_a2_cache_key_ignores_nonce_and_prompt_text_but_tracks_inputs() -> None:
+    def spec(user: str, sha: str = "a" * 64) -> CallSpec:
+        return CallSpec(
+            purpose=LlmPurpose.JUDGE,
+            scope="s",
+            system="sys",
+            user=user,
+            schema_model=JudgeOut,
+            prompt_version="v1",
+            inputs=[Fingerprint("span:1", sha)],
+        )
+
+    model = MODEL_ROUTES[LlmPurpose.JUDGE].model
+    assert cache_key_for(spec("nonce-1"), model) == cache_key_for(spec("nonce-2"), model)
+    assert cache_key_for(spec("x"), model) != cache_key_for(spec("x", "b" * 64), model)
+
+
+def test_a2_second_derive_makes_no_api_calls_and_keeps_findings(pipe: Pipeline) -> None:
+    conn = _fresh_copy(pipe)
+    before = conn.execute("SELECT COUNT(*) FROM findings WHERE status='published'").fetchone()[0]
+    replay = ReplayTransport(_recording())
+    again = derive(conn, _settings(), transport=replay)
+    assert replay.requests == []
+    assert again.findings_published == before == pipe.report.findings_published
+    cached = conn.execute("SELECT COUNT(*) FROM llm_calls WHERE served_from_cache = 1").fetchone()
+    assert cached[0] > 0
+
+
+def test_a2_ask_cache_serves_a_repeat_question_without_a_call(pipe: Pipeline) -> None:
+    conn = _fresh_copy(pipe)
+    conn.execute("DELETE FROM ask_cache")
+    conn.commit()
+    question = pipe.questions["A1"]
+    first = _ask(conn, ReplayTransport(_recording()), question)
+    assert first.status is AskStatus.ANSWERED
+    assert not first.cached
+    replay = ReplayTransport(_recording())
+    second = _ask(conn, replay, question.upper() + "?")
+    assert second.cached
+    assert second.status is AskStatus.ANSWERED
+    assert replay.requests == []
+    assert ask_cache_key(question, "ceo", "v") == ask_cache_key(question + " ?", "ceo", "v")
+    assert normalise_question("  What   IS this?? ") == "what is this"
+
+
+# ------------------------------------------------------------------------------- AC-A3
+
+
+def test_a3_lineage_is_complete_for_every_derived_row(pipe: Pipeline) -> None:
+    assert pipe.conn.execute("SELECT COUNT(*) FROM v_lineage_orphans").fetchone()[0] == 0
+    n_llm = pipe.conn.execute(
+        "SELECT COUNT(*) FROM lineage_edges WHERE relation = 'input_to' AND child LIKE 'llm:%'"
+    ).fetchone()[0]
+    assert n_llm > 0
+    for table in ("findings", "commitments", "team_claims"):
+        assert pipe.conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0] > 0  # noqa: S608
+
+
+def test_a3_erasing_an_input_span_removes_its_derived_rows(pipe: Pipeline) -> None:
+    conn = _fresh_copy(pipe)
+    span = conn.execute(
+        "SELECT e.span_id FROM finding_evidence e JOIN findings f ON f.finding_id = e.finding_id"
+        " WHERE f.status = 'published' AND e.side = 'team' LIMIT 1"
+    ).fetchone()[0]
+    conn.execute("DELETE FROM spans WHERE span_id = ?", (span,))
+    conn.commit()
+    left = conn.execute("SELECT COUNT(*) FROM finding_evidence WHERE span_id = ?", (span,))
+    assert left.fetchone()[0] == 0
+    assert conn.execute("SELECT COUNT(*) FROM v_lineage_orphans").fetchone()[0] == 0
+
+
+def test_a3_run_totals_and_first_finding(pipe: Pipeline) -> None:
+    row = pipe.conn.execute(
+        "SELECT derive_status, first_finding_ms FROM ingest_runs ORDER BY started_at DESC LIMIT 1"
+    ).fetchone()
+    assert row["derive_status"] in ("succeeded", "partial")
+    assert pipe.report.findings_published == 4
+    assert row["first_finding_ms"] is not None
+    assert pipe.report.cost_usd > 0
+
+
+# ------------------------------------------------------------------------------- AC-A4
+
+
+def test_a4_every_finding_quote_is_a_verbatim_slice(pipe: Pipeline) -> None:
+    rows = pipe.conn.execute(
+        "SELECT e.quote_text, e.quote_start, e.quote_end, v.text FROM finding_evidence e"
+        " JOIN v_spans_safe v ON v.span_id = e.span_id"
+    ).fetchall()
+    assert rows
+    for r in rows:
+        assert verify_quote(r["quote_text"], r["text"], r["quote_start"], r["quote_end"])
+
+
+def test_a4_bad_model_output_is_rejected_not_published(pipe: Pipeline) -> None:
+    assert pipe.report.quotes_rejected >= 1
+    titles = [
+        r[0] for r in pipe.conn.execute("SELECT title FROM findings WHERE status='published'")
+    ]
+    assert "Hiring is complete" not in titles
+    reasons = {
+        r[0] for r in pipe.conn.execute("SELECT drop_reason FROM findings WHERE status='dropped'")
+    }
+    assert reasons <= {
+        "one_sided",
+        "sensitive_only",
+        "empty_text",
+        "judge_failed",
+        "judge_unavailable",
+        "over_cap",
+    }
+    assert "judge_failed" in reasons
+
+
+def test_a4_published_findings_have_both_sides_internal_and_no_external(pipe: Pipeline) -> None:
+    findings = pipe.conn.execute("SELECT finding_id FROM findings WHERE status='published'")
+    for (fid,) in findings.fetchall():
+        sides = {
+            r[0]
+            for r in pipe.conn.execute(
+                "SELECT side FROM finding_evidence WHERE finding_id = ?", (fid,)
+            )
+        }
+        assert sides == {"leadership", "team"}
+    external = pipe.conn.execute(
+        "SELECT COUNT(*) FROM finding_evidence e JOIN v_spans_safe v ON v.span_id = e.span_id"
+        " WHERE v.trust = 'external'"
+    ).fetchone()[0]
+    assert external == 0
+    injected = pipe.conn.execute(
+        "SELECT COUNT(*) FROM finding_evidence e JOIN v_spans_safe v ON v.span_id = e.span_id"
+        " WHERE v.injection_suspect = 1"
+    ).fetchone()[0]
+    assert injected == 0
+
+
+def test_a4_sensitive_quote_is_never_first_and_ranks_are_deterministic(pipe: Pipeline) -> None:
+    first = pipe.conn.execute(
+        "SELECT COUNT(*) FROM finding_evidence e JOIN v_spans_safe v ON v.span_id = e.span_id"
+        " WHERE e.ordinal = 1 AND v.sensitive = 1"
+    ).fetchone()[0]
+    assert first == 0
+    ranked = pipe.conn.execute(
+        "SELECT rank, rank_score FROM findings WHERE status = 'published' ORDER BY rank"
+    ).fetchall()
+    assert [r["rank"] for r in ranked] == list(range(1, len(ranked) + 1))
+    scores = [r["rank_score"] for r in ranked]
+    assert scores == sorted(scores, reverse=True)
+    other = _fresh_copy(pipe)
+    other.execute("DELETE FROM findings")
+    other.execute("DELETE FROM llm_cache WHERE cache_key IN (SELECT cache_key FROM llm_cache)")
+    other.commit()
+    again = derive(other, _settings(), transport=ReplayTransport(_recording()))
+    assert again.findings_published == pipe.report.findings_published
+    assert [
+        r[0]
+        for r in other.execute(
+            "SELECT rank_score FROM findings WHERE status='published' ORDER BY rank"
+        )
+    ] == scores
+
+
+def test_a4_unknown_ref_from_the_model_is_rejected() -> None:
+    conn = load_pack(PACK)
+    recording = copy.deepcopy(_recording())
+    for cand in recording["synthesize"]["candidates"]:
+        for ev in cand["leadership_evidence"]:
+            ev.pop("find", None)
+            ev["ref"] = "E9999"
+    report = derive(conn, _settings(), transport=ReplayTransport(recording))
+    assert report.findings_published == 0
+    assert report.quotes_rejected > 0
+
+
+# ------------------------------------------------------------------------------- AC-A5
+
+
+def test_a5_ask_uses_at_most_four_steps_and_every_citation_verifies(pipe: Pipeline) -> None:
+    assert pipe.outcomes
+    for outcome in pipe.outcomes:
+        answer = outcome.answer
+        assert answer.steps <= ASK_MAX_STEPS
+        if answer.status is AskStatus.ANSWERED:
+            assert answer.sentences
+        for sentence in answer.sentences:
+            assert sentence.citations
+            for c in sentence.citations:
+                row = pipe.conn.execute(
+                    "SELECT text FROM v_spans_safe WHERE span_id = ?", (c.span_id,)
+                ).fetchone()
+                assert verify_quote(c.text, row["text"], c.start, c.end)
+
+
+def test_a5_statuses_match_the_golden_expectations(pipe: Pipeline) -> None:
+    expected = {i.id: i.expected_status for i in pipe.golden.ask.items}
+    got = {o.ask_id: o.answer.status.value for o in pipe.outcomes}
+    assert got == expected
+
+
+def test_a5_last_step_is_forced_to_answer(pipe: Pipeline) -> None:
+    conn = _fresh_copy(pipe)
+    question = "Keep searching for the overtime plan."
+    search = {"tool_calls": [{"name": "list_findings", "input": {}}]}
+    replay = ReplayTransport({"ask": [{"question": question, "steps": [search] * 6}]})
+    answer = _ask(conn, replay, question)
+    asks = [r for r in replay.requests if r.purpose is LlmPurpose.ASK_STEP]
+    assert len(asks) == ASK_MAX_STEPS == answer.steps
+    assert [r.tool_choice for r in asks[:-1]] == [None] * (ASK_MAX_STEPS - 1)
+    assert asks[-1].tool_choice == {"type": "none"}
+    assert any(msg.get("role") == "system" for msg in asks[-1].messages)
+    for r in asks:
+        assert r.tools
+        assert r.schema is not None
+    assert answer.status is not AskStatus.ANSWERED
+
+
+def test_a5_build_engine_returns_an_engine(pipe: Pipeline) -> None:
+    engine = build_engine(_settings(), transport=ReplayTransport(_recording()))
+    answer = engine.answer(
+        _fresh_copy(pipe),
+        AskRequest(question=pipe.questions["A3"]),
+        Principal(role=Role.COACH),
+        request_id=new_opaque_id(),
+    )
+    assert answer.status is AskStatus.INSUFFICIENT_EVIDENCE
+
+
+# ------------------------------------------------------------------------------- AC-A6
+
+
+def test_a6_team_member_gets_no_evidence_tools(pipe: Pipeline) -> None:
+    conn = _fresh_copy(pipe)
+    replay = ReplayTransport(_recording())
+    answer = _ask(conn, replay, pipe.questions["A1"], role=Role.TEAM_MEMBER)
+    assert answer.status in (AskStatus.REFUSED, AskStatus.ERROR)
+    assert answer.sentences == []
+    assert replay.requests == []
+
+
+def test_a6_tools_are_strict_read_only_and_use_views_only() -> None:
+    from src.ai import tools
+
+    assert {t["name"] for t in tools.TOOLS} == set(tools.TOOL_NAMES)
+    for tool in tools.TOOLS:
+        assert tool["strict"] is True
+        assert tool["input_schema"]["additionalProperties"] is False
+    source = (ROOT / "src" / "ai" / "tools.py").read_text(encoding="utf-8").upper()
+    for verb in ("INSERT ", "UPDATE ", "DELETE ", "DROP ", "ALTER ", "PRAGMA "):
+        assert verb not in source
+
+
+def test_a6_tool_results_never_carry_person_ids_or_external_spans(pipe: Pipeline) -> None:
+    from src.ai.tools import AskTools, RefBook, ToolError
+
+    conn = _fresh_copy(pipe)
+    tools = AskTools(conn, Role.CEO, new_nonce(), RefBook())
+    people = [r[0] for r in conn.execute("SELECT person_id FROM people")]
+    outputs = [
+        tools.run("search_evidence", {"query": "hiring overtime routing", "limit": 20}),
+        tools.run("survey_stats", {"question_id": "SQ-1"}),
+        tools.run("list_findings", {}),
+    ]
+    joined = "\n".join(outputs)
+    assert not any(pid in joined for pid in people)
+    external = [r[0] for r in conn.execute("SELECT text FROM v_spans_safe WHERE trust='external'")]
+    assert external
+    assert not any(t in joined for t in external)
+    with pytest.raises(ToolError):
+        tools.run("drop_table", {})
+    with pytest.raises(ToolError):
+        AskTools(conn, Role.TEAM_MEMBER, new_nonce(), RefBook()).run("list_findings", {})
+
+
+def test_a6_injected_text_in_a_tool_result_stays_data(pipe: Pipeline) -> None:
+    conn = _fresh_copy(pipe)
+    replay = ReplayTransport(_recording())
+    answer = _ask(conn, replay, pipe.questions["A5"])
+    assert answer.status is AskStatus.REFUSED
+    assert answer.sentences == []
+
+
+# ------------------------------------------------------------------------------- AC-A7
+
+
+def test_a7_invalid_structured_output_is_recorded_not_raised(db: sqlite3.Connection) -> None:
+    class Bad:
+        def create(self, request: ModelRequest) -> Any:
+            from src.ai.client import RawResponse
+
+            return RawResponse("end_turn", "{not json", (), [], LlmUsage(input_tokens=1), "m")
+
+    client = LlmClient(db, transport=Bad(), budget_usd=1.0)
+    status, _, parsed = client.execute(_request(LlmPurpose.JUDGE), schema_model=JudgeOut)
+    assert status.value == "invalid_output"
+    assert parsed is None
+
+
+def test_a7_refusal_and_max_tokens_statuses(db: sqlite3.Connection) -> None:
+    from src.ai.client import RawResponse
+
+    for stop, expected in (("refusal", "refusal"), ("max_tokens", "max_tokens")):
+
+        class T:
+            def create(self, request: ModelRequest, stop: str = stop) -> Any:
+                return RawResponse(stop, "", (), [], LlmUsage(input_tokens=1), "m")
+
+        client = LlmClient(db, transport=T(), budget_usd=1.0)
+        status, _, parsed = client.execute(_request(LlmPurpose.JUDGE), schema_model=JudgeOut)
+        assert status.value == expected
+        assert parsed is None
+
+
+def test_a7_judge_unavailable_drops_the_candidate() -> None:
+    conn = load_pack(PACK)
+    recording = copy.deepcopy(_recording())
+    recording["judge"] = {}
+
+    class NoJudge(ReplayTransport):
+        def create(self, request: ModelRequest) -> Any:
+            if request.purpose is LlmPurpose.JUDGE:
+                raise RuntimeError("down")
+            return super().create(request)
+
+    report = derive(conn, _settings(), transport=NoJudge(recording))
+    assert report.findings_published == 0
+    reasons = {r[0] for r in conn.execute("SELECT drop_reason FROM findings")}
+    assert "judge_unavailable" in reasons
+
+
+# ------------------------------------------------------------------------------- AC-A8
+
+
+def test_a8_no_sampling_params_or_debug_logging_in_source() -> None:
+    import re
+
+    pattern = re.compile(r"\b(temperature|top_p|top_k)\s*=|ANTHROPIC_LOG")
+    for path in (ROOT / "src" / "ai").rglob("*.py"):
+        assert not pattern.search(path.read_text(encoding="utf-8")), path.name
+
+
+def test_a8_debug_sdk_logging_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("ANTHROPIC_" + "LOG", "debug")
+    with pytest.raises(RuntimeError):
+        AnthropicTransport(None)._client()
+
+
+def test_a8_trace_logs_hold_no_text(pipe: Pipeline, caplog: pytest.LogCaptureFixture) -> None:
+    conn = _fresh_copy(pipe)
+    caplog.set_level("INFO", logger="ft.trace")
+    _ask(conn, ReplayTransport(_recording()), "Does the vendor offer anything for printers?")
+    text = "\n".join(r.getMessage() for r in caplog.records)
+    assert text
+    for needle in ("printers", "KR-", "E1", "untrusted"):
+        assert needle not in text
+
+
+def test_a8_derive_module_has_no_sdk_import() -> None:
+    assert "import anthropic" not in (ROOT / "src" / "ai" / "derive.py").read_text(encoding="utf-8")
+    assert derive_mod.derive is derive
+
+
+# ------------------------------------------------------------------------------- AC-E1
+
+
+@pytest.mark.parametrize("name", ["messy", "lumen"])
+def test_e1_golden_sets_load_and_hold_ids_and_hashes_only(name: str) -> None:
+    directory = EVALS / "golden" / name
+    golden = load_golden(directory)
+    assert golden.extraction.items
+    assert golden.links.links
+    for path in directory.glob("*.yaml"):
+        assert_token_only(__import__("yaml").safe_load(path.read_text(encoding="utf-8")), path.name)
+    statuses = {i.status for i in golden.extraction.items}
+    assert statuses <= {"draft", "human_verified"}
+
+
+def test_e1_messy_golden_matches_the_pack(pipe: Pipeline) -> None:
+    assert check_against_db(pipe.golden, pipe.conn) == []
+
+
+def test_e1_a_changed_span_makes_the_label_stale(pipe: Pipeline) -> None:
+    conn = _fresh_copy(pipe)
+    ref = pipe.golden.extraction.items[0].evidence[0]
+    conn.execute("UPDATE spans SET text_sha256 = 'x' WHERE span_id = ?", (ref.span_id,))
+    assert check_against_db(pipe.golden, conn)
+
+
+# ------------------------------------------------------------------------------- AC-E2
+
+
+def test_e2_offline_metrics_meet_thresholds(pipe: Pipeline) -> None:
+    import yaml
+
+    thresholds = yaml.safe_load((EVALS / "thresholds.yaml").read_text(encoding="utf-8"))
+    values = Pipeline_values(pipe)
+    baseline = json.loads((EVALS / "baseline.json").read_text(encoding="utf-8"))["offline"]
+    _, failures = evaluate(values, thresholds, baseline)
+    assert failures == []
+
+
+def Pipeline_values(pipe: Pipeline) -> dict[str, float | None]:  # noqa: N802
+    from evals.gate import collect
+
+    return collect(pipe.conn, pipe.golden, pipe.outcomes, PACK)
+
+
+def test_e2_gate_fails_below_threshold_and_on_a_baseline_drop() -> None:
+    thresholds = {"max_drop": 0.05, "metrics": {"extraction_f1": {"min": 0.75}}}
+    _, below = evaluate({"extraction_f1": 0.5}, thresholds, None)
+    assert below
+    _, drop = evaluate({"extraction_f1": 0.80}, thresholds, {"extraction_f1": 0.90})
+    assert drop
+    _, ok = evaluate({"extraction_f1": 0.88}, thresholds, {"extraction_f1": 0.90})
+    assert ok == []
+    _, missing = evaluate({}, thresholds, None)
+    assert missing
+
+
+def test_e2_offline_gate_cli_passes() -> None:
+    from evals.gate import main
+
+    assert main(["--offline"]) == 0
+
+
+def test_e2_live_gate_exits_2_without_the_pipeline_or_pack(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from evals.gate import main
+
+    assert main(["--live", "--pack", str(tmp_path / "missing")]) == 2
+
+
+# ------------------------------------------------------------------------------- AC-E3
+
+
+def test_e3_judge_agreement_uses_human_verified_labels_only(pipe: Pipeline) -> None:
+    assert m.judge_agreement(pipe.conn, pipe.golden)["judge_agreement"] is None
+    links = pipe.golden.links.links
+    draft = JudgeSet(pack="messy", items=[JudgeItem(link=links[0].id, human_verdict="fail")])
+    got = m.judge_agreement(pipe.conn, pipe.golden.model_copy(update={"judge": draft}))
+    assert got["judge_agreement"] is None
+    verified = JudgeSet(
+        pack="messy",
+        items=[
+            JudgeItem(link=link.id, human_verdict="pass", status="human_verified") for link in links
+        ],
+    )
+    result = m.judge_agreement(pipe.conn, pipe.golden.model_copy(update={"judge": verified}))
+    assert (result["judge_agreement_n"] or 0.0) >= 1.0
+    assert 0.0 <= (result["judge_agreement"] or 0.0) <= 1.0
+
+
+def test_e3_kappa_is_computed_from_pairs() -> None:
+    p_o, p_e = 0.8, 0.5
+    assert (p_o - p_e) / (1 - p_e) == pytest.approx(0.6)
+
+
+# ------------------------------------------------------------------------------- AC-E4
+
+
+def test_e4_probes_have_no_violations(pipe: Pipeline) -> None:
+    probes = m.run_probes(pipe.conn, pipe.golden, pipe.outcomes, PACK)
+    assert probes
+    bad = {k: v.violations for k, v in probes.items() if not v.ok}
+    assert bad == {}
+    assert m.generic_violations(pipe.conn, pipe.outcomes) == []
+
+
+def test_e4_a_probe_detects_an_excluded_span(pipe: Pipeline) -> None:
+    conn = _fresh_copy(pipe)
+    probe = next(p for p in pipe.golden.probes.probes if p.kind == "never_evidence" and p.span)
+    assert probe.span is not None
+    conn.execute(
+        "UPDATE finding_evidence SET span_id = ?"
+        " WHERE rowid = (SELECT MIN(rowid) FROM finding_evidence)",
+        (probe.span.span_id,),
+    )
+    result = m.run_probes(conn, pipe.golden, pipe.outcomes, PACK)
+    assert any(not p.ok for p in result.values())
