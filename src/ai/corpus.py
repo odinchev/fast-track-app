@@ -11,7 +11,7 @@ import sqlite3
 from collections.abc import Iterable
 from dataclasses import dataclass
 
-from src.contracts import Side, SourceKind, Trust
+from src.contracts import Side, SourceKind, Trust, redact_phones
 
 _SLUG = re.compile(r"[^a-z0-9]+")
 
@@ -121,3 +121,10 @@ def side_of(span: SpanRow) -> Side | None:
 def slugify(value: str, *, fallback: str = "general", limit: int = 40) -> str:
     slug = _SLUG.sub("-", value.casefold()).strip("-")[:limit].strip("-")
     return slug or fallback
+
+
+def clean_text(text: str | None, limit: int) -> str:
+    """A model-written string made safe to store or show: phones redacted, whitespace folded,
+    and empty when it carries an untrusted-data wrapper (second-order injection, D-37)."""
+    out = " ".join(redact_phones(text or "").split())[:limit]
+    return "" if "untrusted_data" in out.casefold() else out

@@ -30,8 +30,8 @@ def main(argv: list[str] | None = None) -> int:
     conn = open_db(args.db or settings.db_path)
     try:
         report = derive(conn, settings)
-    except DeriveError as exc:
-        print(json.dumps({"error": "no_ingest_run", "detail": str(exc)}))
+    except DeriveError:
+        print(json.dumps({"error": "no_ingest_run"}))
         return 2
     finally:
         conn.close()

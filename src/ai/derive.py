@@ -35,20 +35,19 @@ from src.contracts import (
     locate_quote,
     node_key,
     rank_score,
-    redact_phones,
     sha256_text,
     utc_now_iso,
 )
 
 from .client import (
-    AnthropicTransport,
     CallResult,
     CallSpec,
     Fingerprint,
     LlmClient,
     Transport,
+    make_transport,
 )
-from .corpus import SpanRow, load_spans, side_of, slugify
+from .corpus import SpanRow, clean_text, load_spans, side_of, slugify
 from .prompts import PROMPT_VERSION, process_nonce
 from .prompts import analyze as analyze_prompt
 from .prompts import extract as extract_prompt
@@ -130,11 +129,7 @@ def _digest(*parts: object) -> str:
     return hashlib.sha256("|".join(str(p) for p in parts).encode("utf-8")).hexdigest()
 
 
-def _clean(text: str | None, limit: int) -> str:
-    """A model-written string made safe to store: phones redacted, whitespace folded, and
-    empty when it tries to carry an untrusted-data wrapper (second-order injection, D-37)."""
-    out = " ".join(redact_phones(text or "").split())[:limit]
-    return "" if "untrusted_data" in out.casefold() else out
+_clean = clean_text
 
 
 def _attrs_digest(spans: list[SpanRow]) -> str:
@@ -180,8 +175,7 @@ def derive(
     first_run = run["derive_status"] == "pending"
     offset_ms = _ms_since(run["started_at"]) if first_run else 0
     if transport is None:
-        key = settings.anthropic_api_key
-        transport = AnthropicTransport(key.get_secret_value() if key else None)
+        transport = make_transport(settings)
     conn.execute("UPDATE ingest_runs SET derive_status = 'running' WHERE run_id = ?", (run_id,))
     conn.commit()
     client = LlmClient(

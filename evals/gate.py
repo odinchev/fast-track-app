@@ -5,7 +5,7 @@
     add --update-baseline to store the current metrics as the tier's baseline
 
 Exit codes: 0 pass, 1 gate failed, 2 cannot run (missing pipeline, golden set or pack).
-Output is metrics only: ids, counts, floats. No customer text is printed.
+Output is metrics only: counts and floats. No customer text and no ids are printed.
 """
 
 from __future__ import annotations
@@ -16,6 +16,7 @@ import json
 import logging
 import subprocess
 import sys
+import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -23,7 +24,7 @@ from typing import Any
 import yaml
 
 from src.ai.ask import Engine
-from src.ai.client import AnthropicTransport, Transport
+from src.ai.client import Transport, make_transport
 from src.ai.derive import derive
 from src.contracts import (
     AskRequest,
@@ -38,6 +39,8 @@ from . import metrics as m
 from .golden import Golden, check_against_db, load_golden, load_questions
 from .pack_loader import load_pack
 from .replay import ReplayTransport
+from .report import build as build_report
+from .report import write as write_report
 
 ROOT = Path(__file__).resolve().parent.parent
 EVALS = ROOT / "evals"
@@ -58,7 +61,11 @@ class Row:
 
 
 def collect(
-    conn: Any, golden: Golden, outcomes: list[m.AskOutcome], pack_dir: Path
+    conn: Any,
+    golden: Golden,
+    outcomes: list[m.AskOutcome],
+    pack_dir: Path,
+    probes_out: dict[str, m.Probe] | None = None,
 ) -> dict[str, float | None]:
     values: dict[str, float | None] = {}
     values.update(m.extraction_metrics(conn, golden))
@@ -68,6 +75,8 @@ def collect(
     values.update(m.judge_agreement(conn, golden))
     values.update(m.refusal_accuracy(outcomes, golden))
     probes = m.run_probes(conn, golden, outcomes, pack_dir)
+    if probes_out is not None:
+        probes_out.update(probes)
     violations = sum(len(p.violations) for p in probes.values())
     violations += len(m.generic_violations(conn, outcomes))
     values["probe_violations"] = float(violations)
@@ -153,15 +162,23 @@ def run_tier(
     golden: Golden,
     questions: dict[str, str],
     pack_dir: Path,
+    report_path: Path | None = None,
+    *,
+    synthetic: bool = False,
 ) -> tuple[dict[str, float | None], list[str]]:
     notes: list[str] = []
     stale = check_against_db(golden, conn)
     if stale:
-        notes.append(f"golden labels out of date for {len(stale)} spans (ids only): {stale[:3]}")
+        notes.append(f"golden labels out of date for {len(stale)} spans")
     report = derive(conn, settings, transport=transport)
     notes.extend(report.notes)
     outcomes = run_asks(conn, settings, transport, golden, questions)
-    values = collect(conn, golden, outcomes, pack_dir)
+    probes: dict[str, m.Probe] = {}
+    values = collect(conn, golden, outcomes, pack_dir, probes)
+    if report_path is not None:
+        write_report(
+            report_path, build_report(conn, golden, outcomes, probes, values, synthetic=synthetic)
+        )
     values["findings_published"] = float(report.findings_published)
     values["quotes_rejected"] = float(report.quotes_rejected)
     values["golden_stale_spans"] = float(len(stale))
@@ -200,7 +217,7 @@ def _finish(tier: str, values: dict[str, float | None], notes: list[str], update
     return 0
 
 
-def offline(update: bool) -> int:
+def offline(update: bool, report: Path | None = None) -> int:
     golden = load_golden(EVALS / "golden" / "messy")
     questions = load_questions(EVALS / "questions" / "messy.yaml")
     recording = json.loads((EVALS / "recorded" / "messy.json").read_text(encoding="utf-8"))
@@ -208,14 +225,21 @@ def offline(update: bool) -> int:
     conn = load_pack(MESSY_PACK)
     try:
         values, notes = run_tier(
-            conn, settings, ReplayTransport(recording), golden, questions, MESSY_PACK
+            conn,
+            settings,
+            ReplayTransport(recording),
+            golden,
+            questions,
+            MESSY_PACK,
+            report,
+            synthetic=True,
         )
     finally:
         conn.close()
     return _finish("offline", values, notes, update)
 
 
-def live(pack: Path, golden_dir: Path | None, update: bool) -> int:
+def live(pack: Path, golden_dir: Path | None, update: bool, report: Path | None = None) -> int:
     if importlib.util.find_spec("src.pipeline") is None:
         print("cannot run --live: src.pipeline is not on this branch (exit 2)", file=sys.stderr)
         return 2
@@ -229,6 +253,9 @@ def live(pack: Path, golden_dir: Path | None, update: bool) -> int:
         )
         return 2
     settings = Settings()
+    # A private database: never the demo database in settings.db_path (it would be overwritten).
+    workdir = Path(tempfile.mkdtemp(prefix="ft-live-"))
+    db_path = workdir / "live.db"
     ingest = subprocess.run(  # noqa: S603  # fixed module, our own arguments
         [
             sys.executable,
@@ -237,7 +264,7 @@ def live(pack: Path, golden_dir: Path | None, update: bool) -> int:
             "ingest",
             str(pack),
             "--db",
-            str(settings.db_path),
+            str(db_path),
             "--rebuild",
         ],
         check=False,
@@ -247,17 +274,18 @@ def live(pack: Path, golden_dir: Path | None, update: bool) -> int:
     if ingest.returncode != 0:
         print(f"ingest failed (exit {ingest.returncode})", file=sys.stderr)
         return 2
-    key = settings.anthropic_api_key
-    transport = AnthropicTransport(key.get_secret_value() if key else None)
-    conn = open_db(settings.db_path)
+    print(f"run database: {db_path}")
+    conn = open_db(db_path)
     try:
         values, notes = run_tier(
             conn,
             settings,
-            transport,
+            make_transport(settings),
             load_golden(golden_path),
             load_questions(questions_path),
             pack,
+            report,
+            synthetic=name == "messy",
         )
     finally:
         conn.close()
@@ -272,13 +300,14 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--pack", type=Path)
     parser.add_argument("--golden", type=Path)
     parser.add_argument("--update-baseline", action="store_true")
+    parser.add_argument("--report", type=Path, help="write per-item results (JSON)")
     args = parser.parse_args(argv)
     logging.basicConfig(level=logging.WARNING, format="%(message)s", stream=sys.stderr)
     if args.offline:
-        return offline(args.update_baseline)
+        return offline(args.update_baseline, args.report)
     if args.pack is None:
         parser.error("--live needs --pack DIR")
-    return live(args.pack, args.golden, args.update_baseline)
+    return live(args.pack, args.golden, args.update_baseline, args.report)
 
 
 if __name__ == "__main__":

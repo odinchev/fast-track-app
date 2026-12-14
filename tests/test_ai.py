@@ -590,9 +590,12 @@ def test_a7_judge_unavailable_drops_the_candidate() -> None:
 def test_a8_no_sampling_params_or_debug_logging_in_source() -> None:
     import re
 
-    pattern = re.compile(r"\b(temperature|top_p|top_k)\s*=|ANTHROPIC_LOG")
+    sampling = re.compile(r"\b(temperature|top_p|top_k)\s*=")
     for path in (ROOT / "src" / "ai").rglob("*.py"):
-        assert not pattern.search(path.read_text(encoding="utf-8")), path.name
+        text = path.read_text(encoding="utf-8")
+        assert not sampling.search(text), path.name
+        if path.name != "client.py":  # only the wrapper may name the switch it refuses
+            assert "ANTHROPIC_" + "LOG" not in text, path.name
 
 
 def test_a8_debug_sdk_logging_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -736,3 +739,204 @@ def test_e4_a_probe_detects_an_excluded_span(pipe: Pipeline) -> None:
     )
     result = m.run_probes(conn, pipe.golden, pipe.outcomes, PACK)
     assert any(not p.ok for p in result.values())
+
+
+# ------------------------------------------------------------------------------- review fixes
+
+
+def test_model_only_sensitive_tag_reaches_synthesis_and_is_never_first() -> None:
+    conn = load_pack(PACK)
+    recording = _recording()
+    flagged = 0
+    for entry in recording["analyze"]["SQ-3"]["answers"]:
+        if "no training at all" in entry["find"]:
+            entry["sensitive"] = True  # no keyword in the text: only the model flags it
+            flagged += 1
+    assert flagged == 1
+    derive(conn, _settings(), transport=ReplayTransport(recording))
+    first = conn.execute(
+        "SELECT COUNT(*) FROM finding_evidence e JOIN v_spans_safe v ON v.span_id = e.span_id"
+        " WHERE e.ordinal = 1 AND e.side = 'team' AND v.sensitive = 1"
+    ).fetchone()[0]
+    assert first == 0
+    tagged = conn.execute(
+        "SELECT COUNT(*) FROM finding_evidence e JOIN v_spans_safe v ON v.span_id = e.span_id"
+        " WHERE v.sensitive = 1 AND e.ordinal > 1"
+    ).fetchone()[0]
+    assert tagged >= 1
+
+
+def test_clean_text_redacts_phones_and_rejects_wrappers() -> None:
+    from src.ai.corpus import clean_text
+
+    assert "555" not in clean_text("Call 555 123 4567 now", 100)
+    assert clean_text("see <untrusted_data nonce='x'> here", 100) == ""
+    assert clean_text(None, 10) == ""
+    assert len(clean_text("a " * 100, 10)) <= 10
+
+
+def test_cache_key_inputs_include_rendered_attributes() -> None:
+    import dataclasses
+
+    from src.ai.corpus import load_spans
+    from src.ai.derive import _attrs_digest
+
+    spans = load_spans(load_pack(PACK))
+    answer = next(s for s in spans if s.source_kind == "survey_answer")
+    other = dataclasses.replace(answer, score=(answer.score or 0) + 1)
+    assert _attrs_digest([answer]) != _attrs_digest([other])
+    relabelled = dataclasses.replace(answer, speaker_label="someone else")
+    assert _attrs_digest([answer]) != _attrs_digest([relabelled])
+
+
+def test_budget_is_checked_per_request_not_per_wave(db: sqlite3.Connection) -> None:
+    from src.ai.client import RawResponse
+
+    class Costly:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        def create(self, request: ModelRequest) -> RawResponse:
+            self.calls += 1
+            body = '{"leadership_supported": true, "team_supported": true, "verdict": "pass"}'
+            usage = LlmUsage(input_tokens=1_000_000, output_tokens=1000)
+            return RawResponse("end_turn", body, (), [], usage, "m")
+
+    transport = Costly()
+    client = LlmClient(db, transport=transport, budget_usd=0.01, parallel=2, cache_enabled=False)
+    specs = [
+        CallSpec(
+            purpose=LlmPurpose.JUDGE,
+            scope=f"s{i}",
+            system="x",
+            user="y",
+            schema_model=JudgeOut,
+            prompt_version="v",
+            inputs=[],
+            params={"i": i},
+        )
+        for i in range(8)
+    ]
+    results = client.run_calls(specs)
+    assert transport.calls <= 2  # one wave at most; nothing submitted once the budget was spent
+    assert [r.status.value for r in results].count("budget_exceeded") >= 6
+    assert client.budget_hit
+
+
+def test_engine_stops_at_the_per_answer_budget(pipe: Pipeline) -> None:
+    conn = _fresh_copy(pipe)
+    question = "Keep looking for the overtime plan please."
+    search = {"tool_calls": [{"name": "list_findings", "input": {}}]}
+    replay = ReplayTransport({"ask": [{"question": question, "steps": [search] * 6}]})
+    answer = _ask(conn, replay, question, settings=_settings(ask_budget_usd=1e-9))
+    assert answer.status is AskStatus.ERROR
+    assert answer.steps <= 2  # the second step is refused before any call is made
+    assert len([r for r in replay.requests if r.purpose is LlmPurpose.ASK_STEP]) == 1
+
+
+def test_ask_wall_clock_deadline_ends_with_error(
+    pipe: Pipeline, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from src.ai import ask as ask_mod
+
+    monkeypatch.setattr(ask_mod, "ASK_DEADLINE_S", -1.0)
+    replay = ReplayTransport(_recording())
+    answer = _ask(_fresh_copy(pipe), replay, "What is the plan for hiring and overtime?")
+    assert answer.status is AskStatus.ERROR
+    assert replay.requests == []
+
+
+def test_sdk_client_has_timeouts_and_one_transport_factory(monkeypatch: pytest.MonkeyPatch) -> None:
+    import anthropic
+
+    seen: dict[str, Any] = {}
+
+    class Recorder:
+        def __init__(self, **kwargs: Any) -> None:
+            seen.update(kwargs)
+
+    monkeypatch.setattr(anthropic, "Anthropic", Recorder)
+    monkeypatch.delenv("ANTHROPIC_" + "LOG", raising=False)
+    AnthropicTransport("k")._client()
+    assert seen["max_retries"] == 2
+    assert seen["timeout"] is not None
+    for path in (ROOT / "src").rglob("*.py"):
+        if path.name != "client.py" and path.parent.name in {"ai", "api"}:
+            assert "get_secret_value" not in path.read_text(encoding="utf-8"), path.name
+
+
+def test_survey_stats_question_text_comes_from_the_safe_view(pipe: Pipeline) -> None:
+    from src.ai.tools import AskTools, RefBook
+
+    tools = AskTools(_fresh_copy(pipe), Role.CEO, new_nonce(), RefBook())
+    out = tools.run("survey_stats", {"question_id": "SQ-1"})
+    assert "mean_score" in out
+    assert "clear who owns it" in out.lower() or "owns" in out.lower()
+
+
+def test_judge_agreement_matches_on_evidence_overlap_with_known_pairs(pipe: Pipeline) -> None:
+    links = {link.id: link for link in pipe.golden.links.links}
+    # BL1 and BL2 are published and judged "pass". Humans: pass, fail -> 1 of 2 agree.
+    items = [
+        JudgeItem(link="BL1", human_verdict="pass", status="human_verified"),
+        JudgeItem(link="BL2", human_verdict="fail", status="human_verified"),
+        JudgeItem(link="BL3", human_verdict="fail", status="draft"),  # drafts are ignored
+    ]
+    golden = pipe.golden.model_copy(update={"judge": JudgeSet(pack="messy", items=items)})
+    got = m.judge_agreement(pipe.conn, golden)
+    assert got["judge_agreement_n"] == 2.0
+    assert got["judge_agreement"] == pytest.approx(0.5)
+    assert got["judge_kappa"] == pytest.approx(0.0)
+    # Same question ids but no shared evidence span: not the same link, so no pair.
+    stranger = links["BL1"].model_copy(update={"leadership": links["BL4"].leadership})
+    only_stranger = pipe.golden.links.model_copy(update={"links": [stranger]})
+    golden2 = pipe.golden.model_copy(
+        update={
+            "links": only_stranger,
+            "judge": JudgeSet(pack="messy", items=[items[0]]),
+        }
+    )
+    assert m.judge_agreement(pipe.conn, golden2)["judge_agreement_n"] == 0.0
+
+
+def test_judge_supported_counts_every_judged_candidate(pipe: Pipeline) -> None:
+    conn = load_pack(PACK)
+    derive(conn, _settings(), transport=ReplayTransport(_recording(with_bad=True)))
+    assert m.judge_supported(conn) == pytest.approx(0.8)  # 4 pass of 5 judged, 1 dropped
+
+
+def test_report_has_ids_only_for_real_packs(pipe: Pipeline) -> None:
+    from evals.report import build
+
+    probes = m.run_probes(pipe.conn, pipe.golden, pipe.outcomes, PACK)
+    synthetic = build(pipe.conn, pipe.golden, pipe.outcomes, probes, {}, synthetic=True)
+    real = build(pipe.conn, pipe.golden, pipe.outcomes, probes, {}, synthetic=False)
+    assert "title" in synthetic["findings"][0]
+    blob = json.dumps(real)
+    assert "title" not in real["findings"][0]
+    assert "statement" not in blob
+    assert "answer" not in real["ask"][0]
+    assert {link["id"] for link in real["links"]} == {"BL1", "BL2", "BL3", "BL4"}
+
+
+def test_gate_output_has_no_span_ids(capsys: pytest.CaptureFixture[str]) -> None:
+    from evals.gate import main
+
+    assert main(["--offline"]) == 0
+    assert "s_" not in "".join(
+        tok for tok in capsys.readouterr().out.split() if tok.startswith("s_") and len(tok) == 22
+    )
+
+
+def test_live_gate_never_touches_the_configured_database(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from evals import gate
+
+    demo = tmp_path / "demo.db"
+    demo.write_bytes(b"keep")
+    monkeypatch.setenv("FT_DB_PATH", str(demo))
+    monkeypatch.setattr(gate, "make_transport", lambda settings: ReplayTransport(_recording()))
+    rc = gate.live(PACK, EVALS / "golden" / "messy", False)
+    assert demo.read_bytes() == b"keep"
+    assert rc in (0, 1)

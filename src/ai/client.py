@@ -19,7 +19,7 @@ import logging
 import os
 import time
 from collections.abc import Callable, Mapping, Sequence
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
 from dataclasses import dataclass, field
 from typing import Any, Protocol
 
@@ -32,6 +32,7 @@ from src.contracts import (
     LlmStatus,
     LlmUsage,
     NodeType,
+    Settings,
     TraceEvent,
     cost_usd,
     new_opaque_id,
@@ -42,8 +43,10 @@ from src.contracts import (
 from .schemas import schema_for, schema_hash
 
 _TRACE = logging.getLogger("ft.trace")
-_SDK_LOG_ENV = "ANTHROPIC_" + "LOG"  # built at runtime so no source file spells the variable
+_SDK_LOG_ENV = "ANTHROPIC_LOG"  # the SDK debug switch; it would write prompts to the log
 PARALLEL_CALLS = 4
+REQUEST_TIMEOUT_S = 60.0
+CONNECT_TIMEOUT_S = 5.0
 
 
 # --------------------------------------------------------------------------- request / response
@@ -121,10 +124,11 @@ class AnthropicTransport:
                 raise RuntimeError("SDK debug logging would write prompts and is not allowed")
             import anthropic
 
+            timeout = anthropic.Timeout(REQUEST_TIMEOUT_S, connect=CONNECT_TIMEOUT_S)
             self._sdk = (
-                anthropic.Anthropic(api_key=self._api_key)
+                anthropic.Anthropic(api_key=self._api_key, timeout=timeout, max_retries=2)
                 if self._api_key
-                else anthropic.Anthropic()
+                else anthropic.Anthropic(timeout=timeout, max_retries=2)
             )
         return self._sdk
 
@@ -470,7 +474,7 @@ class LlmClient:
         """Run structured calls: cache hits first, then bounded parallel API calls.
 
         Only the transport runs in worker threads; the database is touched on this thread.
-        The budget is checked before each wave of API calls and before each call is recorded.
+        The budget is checked before each request is submitted, not per wave.
         """
         results: dict[int, CallResult] = {}
         pending: list[tuple[int, CallSpec, str, ModelRequest]] = []
@@ -492,34 +496,43 @@ class LlmClient:
                 results[index] = CallResult(LlmStatus.OK, hit, key, True)
             else:
                 pending.append((index, spec, key, request))
-        for start in range(0, len(pending), self.parallel):
-            wave = pending[start : start + self.parallel]
-            if self.over_budget():
-                for index, spec, key, request in wave:
-                    status, _, _ = self.execute(request, schema_model=spec.schema_model)
-                    results[index] = CallResult(status, None, key, False)
-                continue
-            outcomes = self._transport_wave([request for _, _, _, request in wave])
-            for (index, spec, key, request), (raw, started, failure) in zip(
-                wave, outcomes, strict=True
-            ):
-                results[index] = self._settle(spec, key, request, raw, started, failure)
+        self._run_pending(pending, results)
         return [results[i] for i in range(len(specs))]
 
-    def _transport_wave(
-        self, requests: Sequence[ModelRequest]
-    ) -> list[tuple[RawResponse | None, float, str | None]]:
-        def one(request: ModelRequest) -> tuple[RawResponse | None, float, str | None]:
-            started = time.monotonic()
-            try:
-                return self.transport.create(request), started, None
-            except Exception as exc:  # noqa: BLE001  # recorded as status error by the caller
-                return None, started, type(exc).__name__
-
-        if len(requests) == 1:
-            return [one(requests[0])]
+    def _run_pending(
+        self,
+        pending: list[tuple[int, CallSpec, str, ModelRequest]],
+        results: dict[int, CallResult],
+    ) -> None:
+        """Sliding window of at most `parallel` in-flight calls. The budget is checked before
+        each request is submitted and again as every call settles, so one slow wave cannot
+        overshoot it. Only the transport runs in threads; the database stays on this one."""
+        queue = list(pending)
+        inflight: dict[Future[tuple[RawResponse | None, float, str | None]], tuple[Any, ...]] = {}
         with ThreadPoolExecutor(max_workers=self.parallel) as pool:
-            return list(pool.map(one, requests))
+            while queue or inflight:
+                while queue and len(inflight) < self.parallel:
+                    if self.over_budget():
+                        break
+                    index, spec, key, request = queue.pop(0)
+                    inflight[pool.submit(self._one, request)] = (index, spec, key, request)
+                if not inflight:  # over budget: record the rest as budget_exceeded
+                    for index, spec, key, request in queue:
+                        status, _, _ = self.execute(request, schema_model=spec.schema_model)
+                        results[index] = CallResult(status, None, key, False)
+                    return
+                done, _ = wait(inflight, return_when=FIRST_COMPLETED)
+                for future in done:
+                    index, spec, key, request = inflight.pop(future)
+                    raw, started, failure = future.result()
+                    results[index] = self._settle(spec, key, request, raw, started, failure)
+
+    def _one(self, request: ModelRequest) -> tuple[RawResponse | None, float, str | None]:
+        started = time.monotonic()
+        try:
+            return self.transport.create(request), started, None
+        except Exception as exc:  # noqa: BLE001  # recorded as status error by the caller
+            return None, started, type(exc).__name__
 
     def _settle(
         self,
@@ -560,8 +573,10 @@ class LlmClient:
         return CallResult(status, parsed, key, False, spent)
 
 
-def make_transport(api_key: str | None) -> Transport:
-    return AnthropicTransport(api_key)
+def make_transport(settings: Settings) -> Transport:
+    """The one place a real transport is built from settings (D-53)."""
+    key = settings.anthropic_api_key
+    return AnthropicTransport(key.get_secret_value() if key else None)
 
 
 TransportFactory = Callable[[], Transport]

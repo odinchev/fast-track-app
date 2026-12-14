@@ -43,8 +43,8 @@ from src.contracts import (
     verify_quote,
 )
 
-from .client import AnthropicTransport, LlmClient, ModelRequest, Transport
-from .corpus import SpanRow, load_spans_by_ids
+from .client import LlmClient, ModelRequest, Transport, make_transport
+from .corpus import SpanRow, clean_text, load_spans_by_ids
 from .prompts import process_nonce
 from .prompts.ask import FINAL_STEP_NOTICE, SYSTEM
 from .schemas import AskFinalOut, schema_for
@@ -126,6 +126,9 @@ class _Stats:
     cost: float = 0.0
 
 
+ASK_DEADLINE_S = 30.0  # wall clock for one answer; ends with status error
+
+
 class Engine:
     """`contracts.AskEngine` implementation."""
 
@@ -135,8 +138,7 @@ class Engine:
 
     def _get_transport(self) -> Transport:
         if self._transport is None:
-            key = self.settings.anthropic_api_key
-            self._transport = AnthropicTransport(key.get_secret_value() if key else None)
+            self._transport = make_transport(self.settings)
         return self._transport
 
     # ------------------------------------------------------------------ public
@@ -204,6 +206,9 @@ class Engine:
         failure: AskStatus | None = None
         message = MSG_ERROR
         for step in range(1, ASK_MAX_STEPS + 1):
+            if time.monotonic() - started > ASK_DEADLINE_S:
+                failure, message = AskStatus.ERROR, MSG_ERROR
+                break
             is_final = step == ASK_MAX_STEPS
             sent = list(messages)
             if is_final:
@@ -318,7 +323,7 @@ class Engine:
                     for c in citations
                 ):
                     citations.append(out)
-            text = " ".join(item.text.split())[:600]
+            text = clean_text(item.text, 600)
             if not citations or not text:
                 stats.dropped += 1
                 continue

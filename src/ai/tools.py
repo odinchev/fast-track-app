@@ -254,24 +254,27 @@ class AskTools:
 
     def survey_stats(self, args: dict[str, Any]) -> str:
         question_id = args.get("question_id")
-        sql = (
-            "SELECT s.question_id AS question_id, s.cohort AS cohort, s.n AS n,"
-            " s.mean_score AS mean_score, q.text AS text FROM v_question_stats s"
-            " JOIN survey_questions q ON q.question_id = s.question_id"
-        )
+        sql = "SELECT question_id, cohort, n, mean_score FROM v_question_stats"
         params: tuple[Any, ...] = ()
         if isinstance(question_id, str):
-            sql += " WHERE s.question_id = ?"
+            sql += " WHERE question_id = ?"
             params = (question_id,)
-        rows = self.conn.execute(sql + " ORDER BY s.question_id, s.cohort", params).fetchall()
+        rows = self.conn.execute(sql + " ORDER BY question_id, cohort", params).fetchall()
         if not rows:
             return "No statistics."
+        texts = {
+            r["question_id"]: r["text"] or ""
+            for r in self.conn.execute(
+                "SELECT question_id, MAX(question_text) AS text FROM v_spans_safe"
+                " WHERE question_id IS NOT NULL GROUP BY question_id"
+            )
+        }
         lines: list[str] = []
         for r in rows:
             mean = "hidden" if r["mean_score"] is None else str(r["mean_score"])
             lines.append(
                 block(
-                    r["text"],
+                    texts.get(r["question_id"], ""),
                     f"QS-{r['question_id']}-{r['cohort']}",
                     self.nonce,
                     question_id=r["question_id"],
