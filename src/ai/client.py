@@ -20,6 +20,7 @@ import os
 import time
 from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
+from concurrent.futures import TimeoutError as FutureTimeout
 from dataclasses import dataclass, field
 from typing import Any, Protocol
 
@@ -67,6 +68,7 @@ class ModelRequest:
     tools: list[dict[str, Any]] | None = None
     tool_choice: dict[str, str] | None = None
     cache_conversation: bool = False  # top-level cache_control (growing Ask conversation)
+    timeout_s: float | None = None  # hard wall-clock bound for this one call (Ask deadline)
 
 
 @dataclass(frozen=True, slots=True)
@@ -161,7 +163,10 @@ class AnthropicTransport:
         return kwargs
 
     def create(self, request: ModelRequest) -> RawResponse:
-        message = self._client().messages.create(**self.build_kwargs(request))
+        client = self._client()
+        if request.timeout_s is not None:  # no SDK retries inside a deadline-bound call
+            client = client.with_options(timeout=request.timeout_s, max_retries=0)
+        message = client.messages.create(**self.build_kwargs(request))
         text_parts: list[str] = []
         calls: list[ToolCall] = []
         content: list[dict[str, Any]] = []
@@ -358,7 +363,7 @@ class LlmClient:
             return LlmStatus.BUDGET_EXCEEDED, None, None
         started = time.monotonic()
         try:
-            raw = self.transport.create(request)
+            raw = self._create(request)
         except Exception as exc:  # noqa: BLE001  # SDK, network or replay failure: never crash
             latency = int((time.monotonic() - started) * 1000)
             self._record(
@@ -381,6 +386,19 @@ class LlmClient:
             )
             return LlmStatus.ERROR, None, None
         return self._finish(request, raw, started, schema_model, step, allow_tool_calls)
+
+    def _create(self, request: ModelRequest) -> RawResponse:
+        """One transport call; with `timeout_s` it is also bounded here, whatever the transport."""
+        if request.timeout_s is None:
+            return self.transport.create(request)
+        pool = ThreadPoolExecutor(max_workers=1)
+        future = pool.submit(self.transport.create, request)
+        try:
+            return future.result(timeout=max(0.0, request.timeout_s))
+        except FutureTimeout as exc:
+            raise TimeoutError("deadline reached") from exc
+        finally:
+            pool.shutdown(wait=False, cancel_futures=True)
 
     def _finish(
         self,

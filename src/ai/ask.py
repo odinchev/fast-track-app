@@ -206,7 +206,8 @@ class Engine:
         failure: AskStatus | None = None
         message = MSG_ERROR
         for step in range(1, ASK_MAX_STEPS + 1):
-            if time.monotonic() - started > ASK_DEADLINE_S:
+            remaining = ASK_DEADLINE_S - (time.monotonic() - started)
+            if remaining <= 0:
                 failure, message = AskStatus.ERROR, MSG_ERROR
                 break
             is_final = step == ASK_MAX_STEPS
@@ -225,6 +226,7 @@ class Engine:
                 tools=TOOLS,
                 tool_choice={"type": "none"} if is_final else None,
                 cache_conversation=True,
+                timeout_s=remaining,
             )
             status, raw, parsed = client.execute(
                 model_request, schema_model=AskFinalOut, step=step, allow_tool_calls=not is_final
@@ -395,13 +397,20 @@ class Engine:
         except ValidationError:
             return None
         spans = load_spans_by_ids(conn, {c.span_id for s in stored.sentences for c in s.citations})
+        rebuilt: list[AskSentence] = []
         for sentence in stored.sentences:
+            cites: list[QuoteOut] = []
             for c in sentence.citations:
                 span = spans.get(c.span_id)
                 if span is None or not verify_quote(c.text, span.text, c.start, c.end):
                     return None  # the corpus moved on: treat as a miss
+                # Labels and flags come from the current views, not from the stored answer.
+                cites.append(quote_out(span, c.start, c.end, c.text))
+            cites.sort(key=lambda q: q.sensitive)  # sensitive quotes are never first
+            rebuilt.append(AskSentence(text=sentence.text, citations=cites))
         return stored.model_copy(
             update={
+                "sentences": rebuilt,
                 "request_id": request_id,
                 "cached": True,
                 "cost_usd": 0.0,

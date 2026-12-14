@@ -60,3 +60,14 @@ Update the baseline only on purpose: `python -m evals.gate --offline --update-ba
 * Dropped but two-sided candidates keep verified evidence rows so the evals can judge them.
 * The optional server-side refusal fallback is not used (not available on `messages.create` in the
   pinned SDK).
+
+## Recording and gate details (review round 4)
+
+* `evals/recorded/messy.json` is analysis and synthesis re-recorded from a real run
+  (`python -m evals.record_from_run RUN_DB`, which refuses any database not built from the
+  committed `tests/packs/messy`: label, file set and file hashes are checked) plus the
+  hand-authored adversarial candidates from `record_messy.py`: external vendor text and an
+  injection answer cited as evidence, a non-verbatim quote, and a candidate the judge must fail.
+  Nothing adversarial may be published and the probes must stay at 0 violations.
+* `--live` works in a temporary directory that is always removed. `--keep-db` (messy pack only)
+  keeps it and prints its path. A report for any other pack must be written under `evals/out/`.

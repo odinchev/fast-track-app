@@ -132,6 +132,12 @@ def _digest(*parts: object) -> str:
 _clean = clean_text
 
 
+def _tags_digest(rendered: str, nonce: str) -> str:
+    """Digest of every block's opening tag (ref and attributes) without the nonce."""
+    tags = re.findall(r"<untrusted_data[^>]*>", rendered.replace(nonce, ""))
+    return _digest(*tags)
+
+
 def _attrs_digest(spans: list[SpanRow]) -> str:
     """Rendered attributes that are not part of the span text but change the prompt."""
     return _digest(
@@ -358,16 +364,17 @@ def _stage_extract(ctx: _Ctx) -> None:
                 "date": u.date,
                 "participants": _digest(*[label for _, label in u.participants]),
                 "attrs": _attrs_digest(list(u.spans)),
+                "rendered": _tags_digest(r.user, ctx.nonce),
             },
         )
         for u, r in zip(units, rendered, strict=True)
     ]
     results = ctx.client.run_calls(specs)
     _count_failures(ctx, results)
-    for r, result in zip(rendered, results, strict=True):
+    for u, r, result in zip(units, rendered, results, strict=True):
         if isinstance(result.parsed, ExtractOut):
             ctx.keys.add(result.cache_key)
-            _store_commitments(ctx, result.cache_key, result.parsed, r.refs, r.participants)
+            _store_commitments(ctx, result.cache_key, result.parsed, r.refs, r.participants, u.kind)
 
 
 def _valid_date(value: str | None) -> str | None:
@@ -400,6 +407,7 @@ def _store_commitments(
     out: ExtractOut,
     refs: dict[str, str],
     participants: dict[str, str],
+    unit_kind: str = "meeting",
 ) -> None:
     conn = ctx.conn
     conn.execute("DELETE FROM commitments WHERE source_cache_key = ?", (key,))
@@ -419,13 +427,15 @@ def _store_commitments(
             continue
         status = OwnerStatus(item.owner_status)
         owner = participants.get((item.owner or "").strip())
-        if status is OwnerStatus.UNOWNED:
+        if status is OwnerStatus.UNOWNED or unit_kind != "meeting":
             owner = None
+        if unit_kind != "meeting":  # document and company items are not scored on owner
+            status = OwnerStatus.UNOWNED
         due_date = _valid_date(item.due_date)
         due_text = _clean(item.due_text, 120) or None
         review_text = _clean(item.review_text, 200) or None
         specificity = (
-            int(status in (OwnerStatus.NAMED, OwnerStatus.REASSIGNED))
+            int(status in (OwnerStatus.NAMED, OwnerStatus.REASSIGNED) and owner is not None)
             + int(bool(due_text or due_date))
             + int(bool(review_text))
         )
@@ -787,6 +797,9 @@ def _verify_side(ctx: _Ctx, items: list[Any], expected: Side, built: _SynthInput
         if found is None:
             continue
         span, start, end, text = found
+        if span.injection_suspect:  # D-71: never finding evidence, on either side
+            ctx.note("evidence_injection_suspect")
+            continue
         if side_of(span) is not expected:
             ctx.note("evidence_wrong_side")
             continue
@@ -910,7 +923,11 @@ def _repair(ctx: _Ctx, cands: list[_Candidate], verdicts: list[Any]) -> list[_Ca
                     schema_model=RepairOut,
                     prompt_version=PROMPT_VERSION,
                     inputs=list(dict.fromkeys(inputs)),
-                    params={"side": side, "summary": _digest(summary)},
+                    params={
+                        "side": side,
+                        "summary": _digest(summary),
+                        "quotes": _digest(*[f"{q.span_id}:{q.start}:{q.end}" for q in quotes]),
+                    },
                 )
             )
             targets.append((c, side))

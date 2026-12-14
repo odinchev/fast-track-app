@@ -9,13 +9,20 @@ that uses the current prompt). Synthetic pack only: the output holds invented te
 
 from __future__ import annotations
 
+import copy
+import hashlib
 import json
 import sqlite3
 import sys
 from pathlib import Path
 from typing import Any
 
+from src.contracts import open_db
+
+from .record_messy import ADVERSARIAL, ADVERSARIAL_JUDGE
+
 ROOT = Path(__file__).resolve().parent.parent
+PACK = ROOT / "tests" / "packs" / "messy"
 OUT = ROOT / "evals" / "recorded" / "messy.json"
 
 
@@ -110,15 +117,50 @@ def _synthesize(conn: sqlite3.Connection, recording: dict[str, Any]) -> dict[str
     return {"candidates": candidates}
 
 
+def _check_pack(conn: sqlite3.Connection) -> str | None:
+    """None when the run database was built from the committed synthetic pack, else a reason."""
+    row = conn.execute("SELECT pack_label FROM ingest_runs ORDER BY started_at DESC").fetchone()
+    if row is None or row["pack_label"] != "messy":
+        return "pack label is not messy"
+    files = {
+        r["rel_path"]: r["sha256"] for r in conn.execute("SELECT rel_path, sha256 FROM raw_files")
+    }
+    expected = {
+        p.relative_to(PACK).as_posix(): hashlib.sha256(p.read_bytes()).hexdigest()
+        for p in sorted(PACK.rglob("*"))
+        if p.is_file()
+    }
+    if set(files) != set(expected):
+        return "file set differs from tests/packs/messy"
+    if any(files[k] != v for k, v in expected.items()):
+        return "file contents differ from tests/packs/messy"
+    return None
+
+
 def main(argv: list[str]) -> int:
-    conn = sqlite3.connect(f"file:{argv[1]}?mode=ro", uri=True)
-    conn.row_factory = sqlite3.Row
-    recording = json.loads(OUT.read_text(encoding="utf-8"))
-    recording["analyze"] = _analyze(conn)
-    recording["synthesize"] = _synthesize(conn, recording)
-    recording["judge"] = {}
+    if len(argv) != 2:
+        print("usage: python -m evals.record_from_run RUN_DB", file=sys.stderr)
+        return 2
+    path = Path(argv[1])
+    if not path.is_file():
+        print("refused: run database not found", file=sys.stderr)
+        return 2
+    conn = open_db(path, apply_schema=False)
+    try:
+        reason = _check_pack(conn)
+        if reason is not None:
+            print(f"refused: {reason}; nothing written", file=sys.stderr)
+            return 2
+        recording = json.loads(OUT.read_text(encoding="utf-8"))
+        recording["analyze"] = _analyze(conn)
+        synth = _synthesize(conn, recording)
+    finally:
+        conn.close()
+    synth["candidates"] += copy.deepcopy(ADVERSARIAL)
+    recording["synthesize"] = synth
+    recording["judge"] = copy.deepcopy(ADVERSARIAL_JUDGE)
     OUT.write_text(json.dumps(recording, indent=1, ensure_ascii=False) + "\n", encoding="utf-8")
-    n = len(recording["synthesize"]["candidates"])
+    n = len(synth["candidates"])
     print(f"re-recorded analyze and synthesize from the run ({n} candidates)")
     return 0
 

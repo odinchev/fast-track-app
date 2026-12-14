@@ -14,6 +14,7 @@ import argparse
 import importlib.util
 import json
 import logging
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -239,11 +240,18 @@ def offline(update: bool, report: Path | None = None) -> int:
     return _finish("offline", values, notes, update)
 
 
-def live(pack: Path, golden_dir: Path | None, update: bool, report: Path | None = None) -> int:
+def live(
+    pack: Path,
+    golden_dir: Path | None,
+    update: bool,
+    report: Path | None = None,
+    keep_db: bool = False,
+) -> int:
     if importlib.util.find_spec("src.pipeline") is None:
         print("cannot run --live: src.pipeline is not on this branch (exit 2)", file=sys.stderr)
         return 2
     name = pack.resolve().name
+    synthetic = pack.resolve() == MESSY_PACK.resolve()
     golden_path = golden_dir or EVALS / "golden" / name
     questions_path = EVALS / "questions" / f"{name}.yaml"
     if not pack.is_dir() or not golden_path.is_dir() or not questions_path.is_file():
@@ -252,29 +260,58 @@ def live(pack: Path, golden_dir: Path | None, update: bool, report: Path | None 
             file=sys.stderr,
         )
         return 2
+    if keep_db and not synthetic:
+        print("--keep-db is only allowed for tests/packs/messy", file=sys.stderr)
+        return 2
+    if report is not None and not synthetic and not _under(report, EVALS / "out"):
+        print("a report for a non-synthetic pack must be written under evals/out/", file=sys.stderr)
+        return 2
     settings = Settings()
     # A private database: never the demo database in settings.db_path (it would be overwritten).
     workdir = Path(tempfile.mkdtemp(prefix="ft-live-"))
+    try:
+        return _live_in(
+            workdir, pack, name, synthetic, golden_path, questions_path, settings, update, report,
+            keep_db,
+        )  # fmt: skip
+    finally:
+        if not keep_db:
+            shutil.rmtree(workdir, ignore_errors=True)
+
+
+def _under(path: Path, root: Path) -> bool:
+    try:
+        path.resolve().relative_to(root.resolve())
+    except ValueError:
+        return False
+    return True
+
+
+def _live_in(
+    workdir: Path,
+    pack: Path,
+    name: str,
+    synthetic: bool,
+    golden_path: Path,
+    questions_path: Path,
+    settings: Settings,
+    update: bool,
+    report: Path | None,
+    keep_db: bool,
+) -> int:
     db_path = workdir / "live.db"
     ingest = subprocess.run(  # noqa: S603  # fixed module, our own arguments
-        [
-            sys.executable,
-            "-m",
-            "src.pipeline",
-            "ingest",
-            str(pack),
-            "--db",
-            str(db_path),
-            "--rebuild",
-        ],
+        [sys.executable, "-m", "src.pipeline", "ingest", str(pack), "--db", str(db_path),
+         "--rebuild"],
         check=False,
         capture_output=True,
         text=True,
-    )
+    )  # fmt: skip
     if ingest.returncode != 0:
         print(f"ingest failed (exit {ingest.returncode})", file=sys.stderr)
         return 2
-    print(f"run database: {db_path}")
+    if keep_db:
+        print(f"run database: {db_path}")
     conn = open_db(db_path)
     try:
         values, notes = run_tier(
@@ -285,7 +322,7 @@ def live(pack: Path, golden_dir: Path | None, update: bool, report: Path | None 
             load_questions(questions_path),
             pack,
             report,
-            synthetic=name == "messy",
+            synthetic=synthetic,
         )
     finally:
         conn.close()
@@ -301,13 +338,14 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--golden", type=Path)
     parser.add_argument("--update-baseline", action="store_true")
     parser.add_argument("--report", type=Path, help="write per-item results (JSON)")
+    parser.add_argument("--keep-db", action="store_true", help="messy pack only")
     args = parser.parse_args(argv)
     logging.basicConfig(level=logging.WARNING, format="%(message)s", stream=sys.stderr)
     if args.offline:
         return offline(args.update_baseline, args.report)
     if args.pack is None:
         parser.error("--live needs --pack DIR")
-    return live(args.pack, args.golden, args.update_baseline, args.report)
+    return live(args.pack, args.golden, args.update_baseline, args.report, args.keep_db)
 
 
 if __name__ == "__main__":
