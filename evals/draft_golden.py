@@ -109,6 +109,13 @@ MESSY_LINKS: list[tuple[str, str, list[str], list[Ref], list[Ref]]] = [
         _lines(MT, 14) + _lines(STRAT, 10) + [(CO, "json:/strategy/3")],
         _answers(1064, 1070, 1076, 1082, 1106),
     ),
+    (
+        "BL5",
+        "go-live-communication",
+        ["SQ-3"],
+        _lines(MAR, 6),
+        _answers(1087, 1123),
+    ),
 ]
 
 # (id, expected_status, supporting)

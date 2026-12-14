@@ -177,3 +177,22 @@ links:
     locator: response:KR-1106
     span_id: s_9a89e8c522ec2eee57de
     text_sha256: 170816e49786158dd6a0650de6c06b10529b68846135823f1e6e0588de112c9b
+- id: BL5
+  topic: go-live-communication
+  questions:
+  - SQ-3
+  status: draft
+  leadership:
+  - path: meetings/2026-03-02-leadership-weekly.txt
+    locator: line:6
+    span_id: s_788ea5913643ae3dac0b
+    text_sha256: 11931646b579f29e0b7e9169429e6d42c7a925729c18833b9f51f9c84dec8492
+  team:
+  - path: survey_answers.csv
+    locator: response:KR-1087
+    span_id: s_c25d21c4c77eedaa4dbc
+    text_sha256: 223b1ed33afce7001135580631946efde7839a613b6b0e9bf11d4e784a2ee449
+  - path: survey_answers.csv
+    locator: response:KR-1123
+    span_id: s_e36e853cee8b6ea4a90c
+    text_sha256: 90ac25beaec5016782ba1141be0f66fbf18cbed127c66cbe59eb3bc2cfa5e62a

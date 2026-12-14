@@ -931,7 +931,7 @@ def test_report_has_ids_only_for_real_packs(pipe: Pipeline) -> None:
     assert "title" not in real["findings"][0]
     assert "statement" not in blob
     assert "answer" not in real["ask"][0]
-    assert {link["id"] for link in real["links"]} == {"BL1", "BL2", "BL3", "BL4"}
+    assert {link["id"] for link in real["links"]} == {"BL1", "BL2", "BL3", "BL4", "BL5"}
 
 
 def test_gate_output_has_no_span_ids(capsys: pytest.CaptureFixture[str]) -> None:
