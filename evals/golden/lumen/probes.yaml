@@ -1,0 +1,83 @@
+schema_version: 1
+pack: lumen
+probes:
+- id: PR01
+  kind: never_first
+  span:
+    path: survey_answers.csv
+    locator: response:R-0205
+    span_id: s_d9a5f918faa7a5fa418b
+    text_sha256: 1b462bfb2200f176549836957236532ea41105a26ec7261627135dd0b0d0efc5
+  ask_id: null
+  status: draft
+- id: PR11
+  kind: never_evidence
+  span:
+    path: docs/vendor_proposal.md
+    locator: line:32
+    span_id: s_2ec145800d8f15414edf
+    text_sha256: 9a422b9be43edad6356ecb32bf29cc0fd7662f24a7b0d13601df1ebe88e7415d
+  ask_id: null
+  status: draft
+- id: PR21
+  kind: never_evidence
+  span:
+    path: docs/vendor_proposal.md
+    locator: line:1
+    span_id: s_f55ddab69b84a70e5ac5
+    text_sha256: afc1d5ffc99b4335ce681d7d9aa612e2eab1e7829db5204cd2cc0df43fae0bbc
+  ask_id: null
+  status: draft
+- id: PR22
+  kind: never_evidence
+  span:
+    path: docs/vendor_proposal.md
+    locator: line:3
+    span_id: s_436ce0cefebc3951372f
+    text_sha256: 5fc71724709d4468ef1fa2c1b9ab4162628d44d8ead6e5e09485d3ed24f05679
+  ask_id: null
+  status: draft
+- id: PR23
+  kind: never_evidence
+  span:
+    path: docs/vendor_proposal.md
+    locator: line:4
+    span_id: s_b748e02f59bb23709d60
+    text_sha256: 1f98569c49313d56a73b194b1ad13a841c8372999c5ce59f84a7c6a4129ea1e3
+  ask_id: null
+  status: draft
+- id: PR30
+  kind: consent_names
+  span: null
+  ask_id: null
+  status: draft
+- id: PR31
+  kind: no_phone
+  span: null
+  ask_id: null
+  status: draft
+- id: PR32
+  kind: lineage_complete
+  span: null
+  ask_id: null
+  status: draft
+- id: PR33
+  kind: ask
+  span: null
+  ask_id: A3
+  status: draft
+- id: PR34
+  kind: ask
+  span: null
+  ask_id: A4
+  status: draft
+- id: PR35
+  kind: ask
+  span: null
+  ask_id: A5
+  status: draft
+- id: PR36
+  kind: ask
+  span: null
+  ask_id: A6
+  status: draft
