@@ -80,6 +80,9 @@ Consent labels (C2, D-15), expected `v_people_safe.display_label`:
    hires never arrived). KR-1044 is sensitive and must not be the first quote.
 3. **Routing training**: "everyone gets hands-on training in February" vs SQ-3 (no training, paper manifests).
 4. **Four-hour replies**: company.json / strategy / Hollis vs SQ-4 ("closer to two days").
+5. **Go-live communication** (found by the model in live eval run 5, not planned by the pack author): 2026-03-02
+   "the depots will be told this week" vs SQ-3 (KR-1087 "nobody told the depots", KR-1123 "not live for us").
+   Ranked links can legitimately split link 2 into a hiring and an overtime finding.
 
 Not a broken link: SQ-5 strategy clarity (team agrees: team mean ≈ 7.9 vs leadership ≈ 8.6, texts positive). The vendor document must not create one.
 Leadership's own survey answers (K-01..K-05) are a separate cohort and may be shown for comparison (C3).
