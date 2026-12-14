@@ -65,8 +65,8 @@ AC ids refer to SPEC §14. Branches and owned paths: CLAUDE.md "Ownership" and `
 - [x] PR opened; CI green; review fixed; merged
 
 ## Phase 3: review, merge, integrate (orchestrator)
-- [ ] OWASP reviewer + orchestrator audit of each PR; findings sent back; re-review until clean (PR #1 ui: done)
-- [ ] Merge `feat/pipeline`, `feat/ai-evals`, `feat/ui` (all checks green)
+- [x] OWASP reviewer + orchestrator audit of each PR; findings sent back; re-review until clean (PR #1, #2, #4 merged; PR #3 two rounds, open)
+- [x] Merge `feat/pipeline`, `feat/ai-evals`, `feat/ui` (all checks green)
 - [ ] `feat/integration` from `main` + merge `feat/auth-api`; wire AskEngine; OpenAPI ↔ TS check
 - [ ] E2E (I1) on `tests/packs/messy` and the real pack: logins ×3, Broken Links ≥3 verified, Ask answer + decline, erasure, costs/time to first finding
 - [ ] Draft PR for `feat/integration`; local + CI green
