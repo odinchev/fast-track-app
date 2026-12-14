@@ -51,7 +51,7 @@ Need a change there or a new dependency? Stop and end your report with
 `CCR: <file> | <change> | <why> | <impact>` (SPEC §16). Don't work around a contract.
 
 ## Commands
-- Setup: `uv sync` (Python 3.12). Frontend: `cd frontend && npm ci`. No Docker anywhere.
+- Setup: `uv sync` (Python 3.12), `sh scripts/install_git_hooks.sh`. Frontend: `cd frontend && npm ci`. No Docker.
 - Run: `./run.sh tests/packs/messy` (synthetic) or `./run.sh <real pack>`. `ANTHROPIC_API_KEY` is loaded
   only by `contracts.Settings` (from env or `.env`); never read `.env` yourself.
 - Python: `uv run ruff check . && uv run ruff format . && uv run mypy src tests scripts && uv run pytest -q`

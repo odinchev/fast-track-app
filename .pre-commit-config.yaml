@@ -1,6 +1,8 @@
 # Local hooks only (no third-party hook repos to fetch): install with
 #   uv run pre-commit install --hook-type pre-commit --hook-type pre-push
-default_install_hook_types: [pre-commit, pre-push]
+# pre-push checks live in scripts/hooks/git_pre_push.py (installed by scripts/install_git_hooks.sh):
+# pre-commit's pre-push stage needs git >= 2.31 (`ls-files --deduplicate`).
+default_install_hook_types: [pre-commit]
 default_stages: [pre-commit]
 repos:
   - repo: local
@@ -51,17 +53,3 @@ repos:
         language: system
         files: ^frontend/
         pass_filenames: false
-      - id: pytest
-        name: pytest
-        entry: uv run --no-sync pytest -q -x -p no:cacheprovider
-        language: system
-        pass_filenames: false
-        always_run: true
-        stages: [pre-push]
-      - id: eval-gate-offline
-        name: eval gate (offline)
-        entry: sh -c 'if [ -f evals/gate.py ]; then uv run --no-sync python -m evals.gate --offline; fi'
-        language: system
-        pass_filenames: false
-        always_run: true
-        stages: [pre-push]
