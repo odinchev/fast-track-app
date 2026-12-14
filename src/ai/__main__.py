@@ -26,6 +26,10 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     logging.basicConfig(level=logging.INFO, format="%(message)s", stream=sys.stderr)
+    # Only TraceEvent lines may reach the log (CLAUDE.md rule 6): the HTTP libraries and the SDK
+    # log request lines at INFO, so they stay at WARNING.
+    for noisy in ("httpx", "httpx2", "httpcore", "anthropic"):
+        logging.getLogger(noisy).setLevel(logging.WARNING)
     settings = Settings()
     conn = open_db(args.db or settings.db_path)
     try:
