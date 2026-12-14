@@ -12,7 +12,8 @@ class RateLimiter:
     """At most `limit` hits per `window` seconds per key (LLM06 unbounded consumption).
 
     State is per process and dies on restart, which is acceptable for a single-process demo. The
-    key is `sha256(session cookie)`: never an e-mail, a person or a question.
+    The Ask route keys it on the ROLE, so logging out and in again cannot reset the budget (the
+    limit is shared by everyone holding that role). Never an e-mail, a person or a question.
     """
 
     def __init__(

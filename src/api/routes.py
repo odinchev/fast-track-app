@@ -134,13 +134,17 @@ def findings(request: Request, _: EvidencePrincipal, conn: Conn) -> list[Finding
 
 
 def _served_as_evidence(request: Request, conn: sqlite3.Connection, span_id: str) -> bool:
-    """Shown by Broken Links, or returned in an Ask answer to THIS session (D-67)."""
+    """Shown by Broken Links, or returned in an Ask answer to THIS session (D-67).
+
+    `served_spans` lives in this process's memory, so the app needs a SINGLE worker process
+    (as `run.sh` starts it); with several workers an Ask citation would only open on the worker
+    that served it.
+    """
     key = request.scope.get("ft_session_key")
     entry = request.app.state.served_spans.get(key)
     if entry is not None and entry[0] > time.monotonic() and span_id in entry[1]:
         return True
-    served, _ = evidence.build_findings(conn)  # exactly what /api/findings serves
-    return any(q.span_id == span_id for f in served for q in (*f.leadership_quotes, *f.team_quotes))
+    return evidence.cited_by_published_finding(conn, span_id)
 
 
 @router.get("/api/spans/{span_id}/source", response_model=SourceDrawer)
@@ -223,6 +227,14 @@ async def _read_body(request: Request) -> bytes | None:
     return b"".join(chunks)
 
 
+def _recorded_cost(conn: sqlite3.Connection, request_id: str) -> float:
+    """What `llm_calls` says this request cost so far (an abandoned engine may add more)."""
+    row = conn.execute(
+        "SELECT COALESCE(SUM(cost_usd), 0.0) FROM llm_calls WHERE request_id = ?", (request_id,)
+    ).fetchone()
+    return round(float(row[0]), 6)
+
+
 def _run_engine(
     db: Database, engine: AskEngine, body: AskRequest, principal: Principal, request_id: str
 ) -> AskAnswer:
@@ -242,7 +254,9 @@ async def ask(
 ) -> AskAnswer | JSONResponse:
     """Order matters: CSRF (middleware) -> session -> role -> rate limit -> body -> engine."""
     request_id = _trace_id(request)
-    retry_after = request.app.state.ask_limiter.check(str(request.scope.get("ft_session_key")))
+    retry_after = request.app.state.ask_limiter.check(
+        principal.role.value
+    )  # per role: re-login cannot reset it
     if retry_after is not None:
         await run_in_threadpool(
             ask_wiring.record_ask_request,
@@ -272,6 +286,7 @@ async def ask(
                     _run_engine, request.app.state.db, engine, body, principal, request_id
                 ),
                 abandon_on_cancel=True,
+                limiter=request.app.state.engine_limiter,
             )
     except Exception as exc:  # noqa: BLE001 - the engine must not raise; fail closed if it does
         emit(
@@ -298,12 +313,16 @@ async def ask(
             sentences=[],
             message="Something went wrong while answering. Please try again.",
             steps=0,
-            cost_usd=0.0,
+            cost_usd=await run_in_threadpool(_recorded_cost, conn, request_id),
             latency_ms=int((time.perf_counter() - began) * 1000),
             cached=False,
+            price_known=await run_in_threadpool(_price_known, conn, request_id),
         )
 
     answer, rejected = await run_in_threadpool(evidence.reverify_answer, conn, answer)
+    recorded = await run_in_threadpool(_recorded_cost, conn, request_id)
+    if recorded > answer.cost_usd:  # never under-report what llm_calls says was spent
+        answer = answer.model_copy(update={"cost_usd": recorded})
     await run_in_threadpool(_quote_rejected, request, conn, rejected, "/api/ask")
     price_known = await run_in_threadpool(_price_known, conn, request_id)
     _remember_served(request, answer)

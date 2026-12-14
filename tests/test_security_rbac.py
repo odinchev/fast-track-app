@@ -30,6 +30,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qsl, urlsplit
 
+import anyio
 import httpx2  # the HTTP client Authlib and Starlette's TestClient use
 import pytest
 from fastapi import FastAPI
@@ -38,15 +39,20 @@ from joserfc.jwk import KeySet, RSAKey
 from pydantic import SecretStr
 from starlette.testclient import TestClient
 
+from evals.replay import _texts, blocks_in
+from src.ai.ask import build_engine
+from src.ai.client import ModelRequest, RawResponse, ToolCall
 from src.api.app import create_app
 from src.api.ask import StubAskEngine
 from src.api.roles import PROJECT_ROOT, RoleMapError, load_role_map, role_for
 from src.api.sessions import COOKIE_NAME, create_session, hash_token
 from src.contracts import (
+    MODEL_ROUTES,
     AskAnswer,
     AskRequest,
     AskSentence,
     AskStatus,
+    LlmUsage,
     Principal,
     QuoteOut,
     Role,
@@ -55,6 +61,7 @@ from src.contracts import (
     make_span_id,
     open_db,
     utc_now_iso,
+    verify_quote,
 )
 from src.idp import IdpConfigError, create_idp
 from src.idp.__main__ import main as idp_main
@@ -162,7 +169,7 @@ def make_stack(
         mutate_claims: Callable[[dict[str, Any]], dict[str, Any]] | None = None,
         transport_wrapper: Callable[[httpx2.AsyncBaseTransport], httpx2.AsyncBaseTransport]
         | None = None,
-        team_member_person_id: str | None = None,
+        team_member_person_id: str | None = MEMBER_PERSON,
     ) -> Stack:
         settings = Settings(
             _env_file=None,
@@ -1110,10 +1117,26 @@ def test_s8_login_rotates_the_session(stack: Stack) -> None:
     assert stack.client.get("/api/me").status_code == 200
 
 
-def test_s8_team_member_person_defaults_to_the_first_non_leadership_person(stack: Stack) -> None:
+def test_s8_team_member_without_a_configured_person_gets_no_session(
+    make_stack: StackFactory,
+) -> None:
+    """Fail closed (D-36): no fallback to a real employee."""
+    stack = make_stack(team_member_person_id=None)
+    response = browser_login(stack, "member@example.com")
+    assert response.status_code == 503
+    assert response.json() == {"error": "team_member_unavailable"}
+    assert "ft_session" not in response.headers.get("set-cookie", "")
+    assert stack.client.get("/api/me").status_code == 401
+    assert stack.client.get("/api/me/responses").status_code == 401
+    conn = stack.conn()
+    assert conn.execute("SELECT COUNT(*) FROM sessions").fetchone()[0] == 0
+    conn.close()
+
+
+def test_s8_configured_team_member_person_works(stack: Stack) -> None:
     browser_login(stack, "member@example.com")
     scores = [r["score"] for r in stack.client.get("/api/me/responses").json()]
-    assert scores == [2, 3]  # P-903
+    assert scores == [2, 3]  # P-903, the configured person
 
 
 def test_s8_team_member_person_can_be_pinned_by_environment(make_stack: StackFactory) -> None:
@@ -1125,9 +1148,9 @@ def test_s8_team_member_person_can_be_pinned_by_environment(make_stack: StackFac
 def test_s8_team_member_login_fails_closed_for_an_unknown_person(make_stack: StackFactory) -> None:
     stack = make_stack(team_member_person_id="P-000")
     response = browser_login(stack, "member@example.com")
-    assert response.status_code == 503 and "ft_session" not in response.headers.get(
-        "set-cookie", ""
-    )
+    assert response.status_code == 503
+    assert response.json() == {"error": "team_member_unavailable"}
+    assert "ft_session" not in response.headers.get("set-cookie", "")
     assert stack.client.get("/api/me").status_code == 401
 
 
@@ -1810,3 +1833,166 @@ def test_s8_session_cookie_is_secure_over_https_after_a_full_login(
     flags = cookie.lower()
     assert "secure" in flags and "httponly" in flags and "samesite=lax" in flags
     assert stack.client.get("/api/me").status_code == 200
+
+
+# --------------------------------------------------------------------------- PR #3 round 3
+
+
+def _insert_llm_call(conn: sqlite3.Connection, request_id: str, cost: float) -> None:
+    with conn:
+        conn.execute(
+            "INSERT INTO llm_calls (call_id, request_id, purpose, model, step, cost_usd,"
+            " latency_ms, status, created_at) VALUES (?, ?, 'ask_step', 'claude-sonnet-5-5', 1,"
+            " ?, 10, 'ok', ?)",
+            (secrets.token_hex(16), request_id, cost, utc_now_iso()),
+        )
+
+
+def test_r3_ask_runs_on_its_own_small_limiter_and_a_timeout_reports_the_real_cost(
+    make_stack: StackFactory,
+) -> None:
+    on_limiter: list[int] = []
+    holder: dict[str, Stack] = {}
+
+    def slow(request: AskRequest, request_id: str) -> AskAnswer:
+        limiter = holder["stack"].app.state.engine_limiter
+        on_limiter.append(limiter.borrowed_tokens)  # the engine thread holds one of ITS tokens
+        own = holder["stack"].conn()
+        _insert_llm_call(own, request_id, 0.0123)  # the model call was made and billed
+        own.close()
+        time.sleep(0.6)
+        raise AssertionError("abandoned: nobody is waiting for this")
+
+    stack = make_stack(respond=slow)
+    holder["stack"] = stack
+    limiter = stack.app.state.engine_limiter
+    assert isinstance(limiter, anyio.CapacityLimiter) and limiter.total_tokens == 4
+
+    async def default_limiter() -> anyio.CapacityLimiter:
+        return anyio.to_thread.current_default_thread_limiter()
+
+    assert limiter is not anyio.run(default_limiter)  # not the shared pool
+    stack.app.state.engine_timeout = 0.3
+    body = post_ask(stack.as_role(Role.CEO)).json()
+    assert body["status"] == "error"
+    assert body["cost_usd"] == 0.0123  # llm_calls says so, not 0.0
+    assert on_limiter == [1]
+
+
+def test_r3_an_answer_with_missing_engine_cost_reports_the_llm_calls_cost(
+    make_stack: StackFactory,
+) -> None:
+    holder: dict[str, Stack] = {}
+
+    def respond(request: AskRequest, request_id: str) -> AskAnswer:
+        own = holder["stack"].conn()
+        _insert_llm_call(own, request_id, 0.05)
+        own.close()
+        return StubAskEngine().answer(
+            holder["stack"].conn(), request, Principal(role=Role.CEO), request_id=request_id
+        )
+
+    stack = make_stack(respond=respond)
+    holder["stack"] = stack
+    assert post_ask(stack.as_role(Role.CEO)).json()["cost_usd"] == 0.05
+
+
+def test_r3_the_ask_limit_survives_logout_and_login(stack: Stack) -> None:
+    browser_login(stack, "ceo@example.com")
+    for _ in range(10):
+        assert post_ask(stack.client).status_code == 200
+    assert post_ask(stack.client).status_code == 429
+    assert stack.client.post("/auth/logout", headers=CSRF).status_code == 200
+    browser_login(stack, "ceo@example.com")  # a brand-new session
+    assert post_ask(stack.client).status_code == 429  # still limited
+    assert post_ask(stack.as_role(Role.COACH)).status_code == 200  # other role: own budget
+
+
+def test_r3_the_drawer_check_does_not_rebuild_every_finding(
+    stack: Stack, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from src.api import evidence
+
+    def forbidden(*args: object, **kwargs: object) -> None:
+        raise AssertionError("build_findings must not run on the drawer path")
+
+    monkeypatch.setattr(evidence, "build_findings", forbidden)
+    ceo = stack.as_role(Role.CEO)
+    assert ceo.get(f"/api/spans/{SPAN_ANSWER_MEMBER}/source").status_code == 200  # cited
+    assert ceo.get(f"/api/spans/{SPAN_ANSWER_UNCITED}/source").status_code == 404  # D-67 holds
+    _db_update(
+        stack, "UPDATE findings SET status = 'dropped', rank = NULL WHERE finding_id = 'F-1'"
+    )
+    assert ceo.get(f"/api/spans/{SPAN_ANSWER_MEMBER}/source").status_code == 404
+
+
+class ScriptedTransport:
+    """A fake model: step 1 searches, step 2 answers citing a block it was shown."""
+
+    def __init__(self) -> None:
+        self.requests: list[ModelRequest] = []
+
+    def create(self, request: ModelRequest) -> RawResponse:
+        self.requests.append(request)
+        usage = LlmUsage(input_tokens=1000, output_tokens=200)
+        model = MODEL_ROUTES[request.purpose].model
+        if not any(m.get("role") == "assistant" for m in request.messages):
+            call = ToolCall("toolu_1", "search_evidence", {"query": "ownership unclear"})
+            content = [{"type": "tool_use", "id": call.id, "name": call.name, "input": call.input}]
+            return RawResponse("tool_use", "", (call,), content, usage, model)
+        blocks = blocks_in(_texts(request.messages))
+        ref = next(a["ref"] for a, text in blocks if "Ownership is unclear" in text)
+        final = {
+            "status": "answered",
+            "sentences": [
+                {
+                    "text": "Some say ownership fades after meetings.",
+                    "citations": [
+                        {"ref": ref, "quote": "Ownership is unclear once the meeting ends"}
+                    ],
+                }
+            ],
+            "missing": None,
+        }
+        text = json.dumps(final)
+        return RawResponse("end_turn", text, (), [{"type": "text", "text": text}], usage, model)
+
+
+def test_r3_ask_runs_end_to_end_through_the_real_engine(
+    make_stack: StackFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    transport = ScriptedTransport()
+    probe = make_stack()
+    engine = build_engine(probe.settings, transport=transport)
+    stack = make_stack()
+    stack.app.state.engine_provider = lambda: engine
+    client = stack.as_role(Role.CEO)
+    response = post_ask(client, {"question": "Who owns decisions after meetings?"})
+    body = response.json()
+    assert response.status_code == 200 and body["status"] == "answered"
+    assert body["request_id"] == response.headers["x-trace-id"]
+    citation = body["sentences"][0]["citations"][0]
+    assert citation["text"] == "Ownership is unclear once the meeting ends"
+    # every citation re-verifies against the stored span text
+    conn = stack.conn()
+    text = conn.execute("SELECT text FROM v_spans_safe WHERE span_id = ?", (citation["span_id"],))
+    assert verify_quote(
+        citation["text"], text.fetchone()["text"], citation["start"], citation["end"]
+    )
+    asked = conn.execute(
+        "SELECT status, role, question_chars FROM ask_requests WHERE request_id = ?",
+        (body["request_id"],),
+    ).fetchall()
+    calls = conn.execute(
+        "SELECT purpose, cost_usd FROM llm_calls WHERE request_id = ?", (body["request_id"],)
+    ).fetchall()
+    conn.close()
+    assert [(r["status"], r["role"]) for r in asked] == [("answered", "ceo")]
+    assert len(calls) == 2 and all(c["purpose"] == "ask_step" for c in calls)
+    assert (
+        body["cost_usd"] == pytest.approx(sum(c["cost_usd"] for c in calls))
+        and body["cost_usd"] > 0
+    )
+    # the survey answer it returned opens in the drawer for THIS session only (D-67)
+    assert client.get(f"/api/spans/{citation['span_id']}/source").status_code == 200
+    assert transport.requests, "the fake model was used"

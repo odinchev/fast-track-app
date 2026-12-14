@@ -124,16 +124,18 @@ def _make_session(
 
 
 def _team_member_person(conn: sqlite3.Connection, settings: Settings) -> str | None:
-    """D-36: `FT_TEAM_MEMBER_PERSON_ID`, else the first non-leadership person."""
-    if settings.team_member_person_id:
-        row = conn.execute(
-            "SELECT person_id FROM v_people_safe WHERE person_id = ?",
-            (settings.team_member_person_id,),
-        ).fetchone()
-    else:
-        row = conn.execute(
-            "SELECT person_id FROM v_people_safe WHERE is_leadership = 0 ORDER BY person_id LIMIT 1"
-        ).fetchone()
+    """D-36 (fail closed): ONLY the person configured in `FT_TEAM_MEMBER_PERSON_ID`.
+
+    There is deliberately no fallback to "the first non-leadership person": that would show a real
+    employee's answers to whoever signs in as the demo team member. Unset or unknown means no
+    session (`team_member_unavailable`).
+    """
+    if not settings.team_member_person_id:
+        return None
+    row = conn.execute(
+        "SELECT person_id FROM v_people_safe WHERE person_id = ?",
+        (settings.team_member_person_id,),
+    ).fetchone()
     return str(row["person_id"]) if row else None
 
 

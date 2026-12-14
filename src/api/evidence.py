@@ -208,6 +208,25 @@ def _stats_for(conn: sqlite3.Connection, question_ids: list[str]) -> list[Questi
     return out
 
 
+def cited_by_published_finding(conn: sqlite3.Connection, span_id: str) -> bool:
+    """Is this span cited by a published, ranked finding with a quote that still verifies?
+
+    One indexed lookup plus one `verify_quote`; it deliberately does not rebuild every finding.
+    """
+    rows = conn.execute(
+        "SELECT e.quote_text, e.quote_start, e.quote_end FROM finding_evidence e"
+        " JOIN findings f ON f.finding_id = e.finding_id"
+        " WHERE e.span_id = ? AND f.status = 'published' AND f.rank IS NOT NULL",
+        (span_id,),
+    ).fetchall()
+    if not rows:
+        return False
+    span = conn.execute("SELECT text FROM v_spans_safe WHERE span_id = ?", (span_id,)).fetchone()
+    return span is not None and any(
+        verify_quote(r["quote_text"], span["text"], r["quote_start"], r["quote_end"]) for r in rows
+    )
+
+
 def build_findings(conn: sqlite3.Connection) -> tuple[list[FindingOut], RenderStats]:
     """Published findings in rank order, with every quote re-verified."""
     stats = RenderStats()
