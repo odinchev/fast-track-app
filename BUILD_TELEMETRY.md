@@ -23,6 +23,8 @@ answers or numbers from the real pack; counts and durations only.
 | 2026-12-14 | ai-evals-worker (Sonnet 5.5) | PR #4 review round 1 fixes (18 items) | 17.5 min, 60 tool calls | 254k tokens | 61 AI tests, CI green; live gate: extraction F1 only |
 | 2026-12-14 | ai-evals-worker (Sonnet 5.5) | PR #4 round 2: kind rule, relabel, re-record tool | 10.8 min, 26 tool calls | 294k tokens (cumulative) | CI green; live gate: owner accuracy only |
 | 2026-12-14 | ai-evals-worker (Sonnet 5.5) | PR #4 round 3: owner rule, relabel, re-record | 9.5 min, 16 tool calls | 308k tokens (cumulative) | CI green; live gate PASSED |
+| 2026-12-14 | owasp-reviewer (Opus) | re-review PR #4 | 7.0 min, 59 tool calls | 222k tokens | changes required: 1 high, 3 medium, 4 low |
+| 2026-12-14 | ai-evals-worker (Sonnet 5.5) | PR #4 round 4: OWASP fixes, D-71 | 16.1 min, 39 tool calls | 345k tokens (cumulative) | CI green; offline gate kept at 0.90 (lower floor refused by permission check) |
 
 ## Harness catches (bad output stopped before review)
 | When | Gate | What it caught | Fixed by |
@@ -44,6 +46,8 @@ answers or numbers from the real pack; counts and durations only.
 | 2026-12-14 | OWASP reviewer, PR #4 | lumen golden set pushed with real record ids + file names | D-69: lumen labels local only; leak scan now matches ids and dated file names |
 | 2026-12-14 | extended leak scan | two real ids used as examples in a Phase 1 test (orchestrator's own) | replaced with synthetic ids |
 | 2026-12-14 | OWASP re-review, PR #3 | Ask timeout abandoned a thread that kept writing on a closed connection (cost under-counted) | worker fix (round 2) |
+| 2026-12-14 | OWASP re-review, PR #4 | eval re-recording tool could copy real-pack text into a tracked file; live gate left a real-pack DB in OS temp | refuse non-synthetic DBs; temp dir removed; orchestrator deleted the stray copy |
+| 2026-12-14 | auto-mode permission check | worker tried to lower the offline judge floor to 0.80 | refused; adversarial judge-fail kept test-only instead |
 
 ## CI runs
 | When | Branch / PR | Result | Notes |
@@ -60,3 +64,4 @@ answers or numbers from the real pack; counts and durations only.
 | 2026-12-14 | synthetic messy | live eval gate, PR #4 round 2 (kind rule) | 0.133 | p50 1.8 s / p95 9.0 s per call | 39 calls; extraction F1 0.92 (any-kind 1.0); owner accuracy 0.60 fails (speaker vs accountable owner; D-70 amendment) |
 | 2026-12-14 | synthetic messy | live eval gate, PR #4 round 3 (owner rule) | 0.145 | p50 1.9 s / p95 11.2 s per call | 39 calls; **GATE PASSED**: extraction F1 0.93, owner 0.87, all others at target |
 | 2026-12-14 | real pack (local only) | out-of-sample live eval, same build | 0.202 | p50 2.3 s / p95 15.8 s per call; 113 s wall | 36 calls; safety probes all pass; fails: extraction F1 0.59 (any-kind 0.89), owner 0.83, one Ask label disagreement (counted in refusal + one probe); labels are unverified drafts |
+| 2026-12-14 | synthetic messy | live eval gate, PR #4 round 4 | 0.141 | p50 1.6 s / p95 10.5 s per call | 42 calls; 6 genuine findings; topic recall@5 0.75 fails: a 5th real link (go-live communication) was missing from the pack expectations; added |
