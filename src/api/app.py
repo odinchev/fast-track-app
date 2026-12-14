@@ -32,6 +32,7 @@ from src.api.ratelimit import RateLimiter
 from src.api.roles import PROJECT_ROOT, load_role_map, resolve_path
 from src.contracts import ASK_RATE_LIMIT_PER_MINUTE, AskEngine, Settings
 
+ENGINE_TIMEOUT_SECONDS = 60.0  # outer bound on one Ask answer (LLM06)
 FRONTEND_DIST = PROJECT_ROOT / "frontend" / "dist"
 _ERROR_CODE = re.compile(r"^[a-z_]{1,40}$")
 _STATUS_CODES = {
@@ -119,6 +120,8 @@ def create_app(
     app.state.oauth = auth.build_oauth(cfg, oidc_transport)
     app.state.ask_limiter = RateLimiter(ASK_RATE_LIMIT_PER_MINUTE)
     app.state.engine_provider = engine_provider
+    app.state.engine_timeout = ENGINE_TIMEOUT_SECONDS
+    app.state.served_spans = {}  # session key -> span ids shown as Ask evidence (D-67)
 
     app.add_exception_handler(StarletteHTTPException, _http_error)
     app.add_exception_handler(RequestValidationError, _validation_error)

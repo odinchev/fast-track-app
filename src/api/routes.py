@@ -16,6 +16,8 @@ No route accepts a person id: a team member's person comes from the session row 
 
 from __future__ import annotations
 
+import asyncio
+import sqlite3
 import time
 
 from fastapi import APIRouter, HTTPException, Request
@@ -41,6 +43,7 @@ from src.contracts import (
     Role,
     RunMetricsOut,
     SourceDrawer,
+    SourceKind,
     TraceEvent,
     redact_phones,
     utc_now_iso,
@@ -119,12 +122,29 @@ def findings(request: Request, _: EvidencePrincipal, conn: Conn) -> list[Finding
     return served
 
 
+def _served_as_evidence(request: Request, conn: sqlite3.Connection, span_id: str) -> bool:
+    """Cited by a published finding, or returned in an Ask answer to THIS session (D-67)."""
+    if span_id in request.app.state.served_spans.get(request.scope.get("ft_session_key"), ()):
+        return True
+    row = conn.execute(
+        "SELECT 1 FROM finding_evidence e JOIN findings f ON f.finding_id = e.finding_id"
+        " WHERE f.status = 'published' AND e.span_id = ? LIMIT 1",
+        (span_id,),
+    ).fetchone()
+    return row is not None
+
+
 @router.get("/api/spans/{span_id}/source", response_model=SourceDrawer)
-def span_source(span_id: str, _: EvidencePrincipal, conn: Conn) -> SourceDrawer:
+def span_source(span_id: str, request: Request, _: EvidencePrincipal, conn: Conn) -> SourceDrawer:
     if not evidence.is_span_id(span_id):
         raise HTTPException(status_code=404, detail="not_found")
     drawer = evidence.build_drawer(conn, span_id)
     if drawer is None:
+        raise HTTPException(status_code=404, detail="not_found")
+    if drawer.source_kind is SourceKind.SURVEY_ANSWER and not _served_as_evidence(
+        request, conn, span_id
+    ):
+        # D-67: span ids are guessable, so a survey answer opens only if it was shown as evidence.
         raise HTTPException(status_code=404, detail="not_found")
     return drawer
 
@@ -218,8 +238,9 @@ async def ask(
     engine: AskEngine = request.app.state.engine_provider()
     began = time.perf_counter()
     try:
-        answer = await run_in_threadpool(
-            engine.answer, conn, body, principal, request_id=request_id
+        answer = await asyncio.wait_for(
+            run_in_threadpool(engine.answer, conn, body, principal, request_id=request_id),
+            timeout=request.app.state.engine_timeout,
         )
     except Exception as exc:  # noqa: BLE001 - the engine must not raise; fail closed if it does
         emit(
@@ -253,6 +274,20 @@ async def ask(
 
     answer, rejected = await run_in_threadpool(evidence.reverify_answer, conn, answer)
     _quote_rejected(request, rejected, "/api/ask")
+    _remember_served(request, answer)
     if answer.request_id != request_id:
         answer = answer.model_copy(update={"request_id": request_id})
     return answer
+
+
+def _remember_served(request: Request, answer: AskAnswer) -> None:
+    """Survey answers cited to this session may open in the drawer afterwards (D-67)."""
+    key = request.scope.get("ft_session_key")
+    served: dict[str, set[str]] = request.app.state.served_spans
+    if key is None or (len(served) > 1024 and key not in served):
+        return
+    bucket = served.setdefault(str(key), set())
+    for sentence in answer.sentences:
+        for citation in sentence.citations:
+            if len(bucket) < 2000:
+                bucket.add(citation.span_id)

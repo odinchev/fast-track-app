@@ -143,8 +143,11 @@ async def callback(request: Request) -> Response:
     issuer = settings.oidc_issuer.rstrip("/")
     try:
         token = await getattr(oauth, CLIENT_NAME).authorize_access_token(request)
-        claims = token.get("userinfo")
-        if claims is None:  # no ID token, or Authlib skipped the nonce check: refuse
+        # Claims come ONLY from the parsed, nonce-checked ID token. Authlib sets `userinfo` just
+        # when the token response has an `id_token` and its stored state has a nonce; anything
+        # else (no ID token, skipped nonce check) is refused. We never call /userinfo.
+        claims = token.get("userinfo") if token.get("id_token") else None
+        if claims is None:
             return _fail(request, "MissingIdToken", "login_failed", 400)
         email = claims.get("email")
         if (

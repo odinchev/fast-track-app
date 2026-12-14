@@ -119,15 +119,15 @@ def quote_from_span(
         text=quote_text,
         start=start,
         end=end,
-        speaker_label=str(label or COMPANY_LABEL),
+        speaker_label=redact_phones(str(label or COMPANY_LABEL)),
         speaker_role=span["speaker_role"],
         label_kind=_label_kind(span["speaker_label_kind"]),
         source_kind=kind,
-        source_title=str(source_title or ""),
+        source_title=redact_phones(str(source_title or "")),
         occurred_on=occurred_on,
         score=span["score"] if kind is SourceKind.SURVEY_ANSWER else None,
         lang="non_en" if lang == "non_en" else "en",
-        gloss_en=span["gloss_en"] if lang == "non_en" else None,
+        gloss_en=redact_phones(span["gloss_en"]) if lang == "non_en" and span["gloss_en"] else None,
         sensitive=bool(span["sensitive"]),
         self_identifying=bool(span["self_identifying"]),
         injection_suspect=bool(span["injection_suspect"]),
@@ -196,7 +196,7 @@ def _stats_for(conn: sqlite3.Connection, question_ids: list[str]) -> list[Questi
         out.append(
             QuestionStat(
                 question_id=q["question_id"],
-                question_text=q["text"],
+                question_text=redact_phones(q["text"]),
                 topic=q["topic"],
                 leadership_n=lead["n"] if lead else 0,
                 leadership_mean=lead_mean,
@@ -228,10 +228,10 @@ def build_findings(conn: sqlite3.Connection) -> tuple[list[FindingOut], RenderSt
             FindingOut(
                 finding_id=row["finding_id"],
                 rank=row["rank"],
-                title=row["title"],
+                title=redact_phones(row["title"]),
                 topic=row["topic"],
-                leadership_position=row["leadership_position"],
-                team_reality=row["team_reality"],
+                leadership_position=redact_phones(row["leadership_position"]),
+                team_reality=redact_phones(row["team_reality"]),
                 leadership_quotes=lead,
                 team_quotes=team,
                 stats=_stats_for(conn, _question_ids(row["question_ids"])),
@@ -258,6 +258,8 @@ def _line(row: sqlite3.Row | dict[str, Any], *, focus: bool, label: str | None) 
         time=row["turn_time"],
         text=redact_phones(row["text"]),
         is_focus=focus,
+        sensitive=bool(row["sensitive"]),  # D-18: context lines collapse like quotes
+        lang="non_en" if row["lang"] == "non_en" else "en",  # C4
     )
 
 
@@ -275,7 +277,7 @@ def build_drawer(conn: sqlite3.Connection, span_id: str) -> SourceDrawer | None:
         title = focus["meeting_title"]
         subtitle = focus["meeting_date"]
         attendees = [
-            r["display_label"]
+            redact_phones(r["display_label"])
             for r in conn.execute(
                 "SELECT ps.display_label FROM meeting_attendees a"
                 " JOIN v_people_safe ps ON ps.person_id = a.person_id"
@@ -335,8 +337,8 @@ def build_drawer(conn: sqlite3.Connection, span_id: str) -> SourceDrawer | None:
     return SourceDrawer(
         focus_span_id=focus["span_id"],
         source_kind=kind,
-        title=str(title or ""),
-        subtitle=subtitle,
+        title=redact_phones(str(title or "")),
+        subtitle=redact_phones(subtitle) if subtitle else None,
         attendees=attendees,
         lines=lines,
         trust=Trust(focus["trust"]),
@@ -347,15 +349,24 @@ def build_drawer(conn: sqlite3.Connection, span_id: str) -> SourceDrawer | None:
 # --------------------------------------------------------------------------- Ask answers
 
 
-def reverify_answer(conn: sqlite3.Connection, answer: AskAnswer) -> tuple[AskAnswer, int]:
-    """Defence in depth for `AskEngine` output (D-21): re-check each citation against its span.
+def _sensitive_last(citations: list[QuoteOut]) -> list[QuoteOut]:
+    return sorted(citations, key=lambda c: c.sensitive)  # stable: D-18, never lead with one
 
-    A citation that no longer verifies is dropped, a sentence left without citations is dropped,
-    and an answer left without sentences becomes `insufficient_evidence`. Returns the answer
-    to serve and how many citations were rejected.
+
+def reverify_answer(conn: sqlite3.Connection, answer: AskAnswer) -> tuple[AskAnswer, int]:
+    """Defence in depth for `AskEngine` output (D-21, D-68, SPEC §5).
+
+    * a status other than `answered` never carries sentences;
+    * each citation is re-checked against its span; failures are dropped and counted;
+    * a sentence left without citations is dropped; an answer left with no sentence becomes
+      `insufficient_evidence`;
+    * a sensitive citation is never first, inside a sentence or across the answer (D-18);
+    * phone-like text is redacted in every sentence and message.
+    Returns the answer to serve and how many citations were rejected.
     """
+    message = redact_phones(answer.message) if answer.message else answer.message
     if answer.status is not AskStatus.ANSWERED:
-        return answer, 0
+        return answer.model_copy(update={"sentences": [], "message": message}), 0
     rejected = 0
     sentences: list[AskSentence] = []
     for sentence in answer.sentences:
@@ -369,9 +380,10 @@ def reverify_answer(conn: sqlite3.Connection, answer: AskAnswer) -> tuple[AskAns
             else:
                 kept.append(checked)
         if kept:
-            sentences.append(AskSentence(text=sentence.text, citations=kept))
-    if sentences == list(answer.sentences) and rejected == 0:
-        return answer, 0
+            sentences.append(
+                AskSentence(text=redact_phones(sentence.text), citations=_sensitive_last(kept))
+            )
+    sentences.sort(key=lambda s: s.citations[0].sensitive)
     if not sentences:
         return (
             answer.model_copy(
@@ -383,4 +395,4 @@ def reverify_answer(conn: sqlite3.Connection, answer: AskAnswer) -> tuple[AskAns
             ),
             rejected,
         )
-    return answer.model_copy(update={"sentences": sentences}), rejected
+    return answer.model_copy(update={"sentences": sentences, "message": message}), rejected

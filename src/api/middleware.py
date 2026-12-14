@@ -13,10 +13,10 @@ class name only, because `str(exc)` can contain customer text.
 from __future__ import annotations
 
 import logging
-import sqlite3
 import time
 from urllib.parse import urlsplit
 
+import anyio
 from starlette.datastructures import MutableHeaders
 from starlette.responses import JSONResponse
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
@@ -68,9 +68,14 @@ class TraceMiddleware:
         try:
             await self.app(scope, receive, send_traced)
         finally:
-            self._record(
-                scope, trace, started_at, status, int((time.perf_counter() - began) * 1000)
-            )
+            duration_ms = int((time.perf_counter() - began) * 1000)
+            route = route_template(scope)
+            method = str(scope.get("method", "GET")).upper()
+            with anyio.CancelScope(shield=True):  # still record when the client disconnects
+                # SQLite is blocking: keep it off the event loop.
+                await anyio.to_thread.run_sync(
+                    self._record, route, method, trace, started_at, status, duration_ms
+                )
 
     def _route_template(self, scope: Scope) -> str:
         route = scope.get("route")
@@ -79,14 +84,13 @@ class TraceMiddleware:
 
     def _record(
         self,
-        scope: Scope,
+        route: str,
+        method: str,
         trace: dict[str, str | None],
         started_at: str,
         status: int,
         duration_ms: int,
     ) -> None:
-        route = route_template(scope)
-        method = str(scope.get("method", "GET")).upper()
         role = Role(trace["role"]) if trace["role"] else None
         try:
             event = TraceEvent(
@@ -118,7 +122,7 @@ class TraceMiddleware:
             finally:
                 conn.close()
             emit(event)
-        except (sqlite3.Error, ValueError) as exc:
+        except Exception as exc:  # noqa: BLE001 - tracing must never break a response
             # A trace failure must never break the response; report the class only.
             LOGGER.warning(
                 TraceEvent(

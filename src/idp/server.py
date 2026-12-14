@@ -49,7 +49,10 @@ CODE_TTL_SECONDS = 60
 ACCESS_TOKEN_TTL_SECONDS = 300
 ID_TOKEN_TTL_SECONDS = 300
 CSRF_COOKIE = "ft_idp_csrf"
-MAX_FAILED_LOGINS_PER_MINUTE = 10
+MAX_FAILED_PER_ACCOUNT = 5  # failures per account per minute before it is locked
+MAX_FAILED_GLOBAL = 60  # high ceiling across all accounts per minute
+LOCK_BASE_SECONDS = 30  # first lock; doubles with every further lock, capped
+LOCK_MAX_SECONDS = 300
 
 _CHALLENGE = re.compile(r"^[A-Za-z0-9_-]{43}$")  # base64url(sha256), no padding
 _VERIFIER = re.compile(r"^[A-Za-z0-9\-._~]{43,128}$")  # RFC 7636 section 4.1
@@ -117,8 +120,10 @@ def create_idp(
     demo_password: str | None = None,
     clock: Clock = time.time,
     id_token_ttl: int = ID_TOKEN_TTL_SECONDS,
+    mutate_claims: Callable[[dict[str, Any]], dict[str, Any]] | None = None,
 ) -> FastAPI:
-    """Build the provider. `clock` and `id_token_ttl` exist so tests can mint expired tokens."""
+    """Build the provider. `clock`, `id_token_ttl` and `mutate_claims` are TEST SEAMS (expired or
+    malformed ID tokens); production never passes them."""
     cfg = settings or Settings()
     client_secret = cfg.oidc_client_secret.get_secret_value()
     if not client_secret:
@@ -137,7 +142,10 @@ def create_idp(
     key_set = KeySet([key])
     codes: dict[str, _Code] = {}
     access_tokens: dict[str, _AccessToken] = {}
-    failed_logins: deque[float] = deque()
+    failed_global: deque[float] = deque()
+    failed_by_account: dict[str, deque[float]] = {}
+    locked_until: dict[str, float] = {}
+    strikes: dict[str, int] = {}
 
     app = FastAPI(
         title="Fast Track local identity provider",
@@ -168,6 +176,30 @@ def create_idp(
 
     def problem(message: str, status: int = 400) -> HTMLResponse:
         return page(lambda nonce: error_page(nonce, message), status)
+
+    def throttled_globally(now: float) -> bool:
+        while failed_global and failed_global[0] <= now - 60:
+            failed_global.popleft()
+        return len(failed_global) >= MAX_FAILED_GLOBAL
+
+    def register_failure(account: str, now: float) -> None:
+        """Per-account lockout with exponential backoff (30 s, 60 s, ... 5 min), plus the global
+        ceiling above. Keys are the submitted e-mail, so guessing at many names is bounded too."""
+        failed_global.append(now)
+        recent = failed_by_account.setdefault(account, deque())
+        while recent and recent[0] <= now - 60:
+            recent.popleft()
+        recent.append(now)
+        if len(recent) >= MAX_FAILED_PER_ACCOUNT:
+            strikes[account] = strikes.get(account, 0) + 1
+            wait = min(LOCK_MAX_SECONDS, LOCK_BASE_SECONDS * 2 ** (strikes[account] - 1))
+            locked_until[account] = now + wait
+            recent.clear()
+        if len(failed_by_account) > 1024:  # bound memory: forget idle, unlocked accounts
+            for name in [n for n, d in failed_by_account.items() if not d or d[-1] <= now - 60]:
+                if locked_until.get(name, 0.0) <= now:
+                    failed_by_account.pop(name, None)
+                    strikes.pop(name, None)
 
     def parse_authz(params: Mapping[str, str]) -> _AuthzRequest | None:
         """Validate an authorization request. None means: refuse (never redirect)."""
@@ -285,15 +317,14 @@ def create_idp(
         if authz is None or not cookie or not _equal(cookie, form.get("csrf", "")):
             return problem("The sign-in request is not valid.")
         now = clock()
-        while failed_logins and failed_logins[0] <= now - 60:
-            failed_logins.popleft()
-        if len(failed_logins) >= MAX_FAILED_LOGINS_PER_MINUTE:
-            return problem("Too many attempts. Wait a minute and try again.", 429)
+        account = form.get("email", "")[:100].lower()
+        if locked_until.get(account, 0.0) > now or throttled_globally(now):
+            return problem("Too many attempts. Wait a while and try again.", 429)
         user = USERS_BY_EMAIL.get(form.get("email", ""))
         # Always run the password comparison so unknown accounts and bad passwords look alike.
         password_ok = _equal(form.get("password", ""), password)
         if user is None or not password_ok:
-            failed_logins.append(now)
+            register_failure(account, now)
             csrf = secrets.token_urlsafe(24)
             response = page(
                 lambda nonce: login_page(
@@ -361,6 +392,8 @@ def create_idp(
             "email_verified": True,
             "name": record.user.name,
         }
+        if mutate_claims is not None:
+            claims = mutate_claims(claims)
         id_token = jwt.encode({"alg": "RS256", "kid": key.kid}, claims, key)
         return _no_store(
             JSONResponse(

@@ -158,6 +158,7 @@ def make_stack(
         respond: Callable[[AskRequest, str], AskAnswer] | None = None,
         idp_issuer: str | None = None,
         idp_clock: Callable[[], float] = time.time,
+        mutate_claims: Callable[[dict[str, Any]], dict[str, Any]] | None = None,
         transport_wrapper: Callable[[httpx2.AsyncBaseTransport], httpx2.AsyncBaseTransport]
         | None = None,
         team_member_person_id: str | None = None,
@@ -171,7 +172,7 @@ def make_stack(
             team_member_person_id=team_member_person_id,
         )
         idp_settings = settings.model_copy(update={"oidc_issuer": idp_issuer or issuer})
-        idp = create_idp(idp_settings, clock=idp_clock)
+        idp = create_idp(idp_settings, clock=idp_clock, mutate_claims=mutate_claims)
         transport: httpx2.AsyncBaseTransport = httpx2.ASGITransport(app=idp)
         if transport_wrapper is not None:
             transport = transport_wrapper(transport)
@@ -1168,12 +1169,38 @@ def test_s8_unknown_account_looks_like_a_wrong_password(stack: Stack) -> None:
     assert response.status_code == 401 and "location" not in response.headers
 
 
-def test_s8_repeated_failures_are_throttled(stack: Stack) -> None:
+def test_s8_repeated_failures_lock_the_account_not_the_others(stack: Stack) -> None:
     _, challenge = _pkce()
     params = _authz_params(challenge)
-    statuses = [idp_login(stack.idp_client, params, password="bad").status_code for _ in range(12)]
-    assert statuses[:10] == [401] * 10 and statuses[10:] == [429, 429]
+    statuses = [idp_login(stack.idp_client, params, password="bad").status_code for _ in range(7)]
+    assert statuses == [401] * 5 + [429, 429]
     assert idp_login(stack.idp_client, params).status_code == 429  # even the right password
+    other = idp_login(stack.idp_client, params, email="coach@example.com")
+    assert other.status_code == 303  # another account is unaffected
+
+
+def test_s8_lockout_backs_off_and_then_expires(make_stack: StackFactory) -> None:
+    now = [1_800_000_000.0]
+    stack = make_stack(idp_clock=lambda: now[0])
+    params = _authz_params(_pkce()[1])
+    for _ in range(5):
+        idp_login(stack.idp_client, params, password="bad")
+    assert idp_login(stack.idp_client, params).status_code == 429
+    now[0] += 31  # first lock is 30 s
+    for _ in range(5):
+        assert idp_login(stack.idp_client, params, password="bad").status_code == 401
+    now[0] += 31  # the second lock is 60 s: still locked
+    assert idp_login(stack.idp_client, params).status_code == 429
+    now[0] += 31
+    assert idp_login(stack.idp_client, params).status_code == 303
+
+
+def test_s8_global_failure_ceiling(stack: Stack) -> None:
+    params = _authz_params(_pkce()[1])
+    for i in range(60):
+        idp_login(stack.idp_client, params, email=f"nobody{i}@example.com", password="bad")
+    assert idp_login(stack.idp_client, params, email="nobody-new@example.com").status_code == 429
+    assert idp_login(stack.idp_client, params).status_code == 429  # the ceiling covers everyone
 
 
 def test_s8_replayed_code_is_refused(stack: Stack) -> None:
@@ -1471,3 +1498,246 @@ def test_s8_the_idp_logs_nothing(stack: Stack, caplog: pytest.LogCaptureFixture)
     exchange(stack.idp_client, code, verifier)
     idp_logs = [r for r in caplog.records if r.name.startswith(("src.idp", "ft"))]
     assert idp_logs == []
+
+
+# --------------------------------------------------------------------------- PR #3 review round
+
+
+def _db_update(stack: Stack, sql: str, args: tuple[Any, ...] = ()) -> None:
+    conn = stack.conn()
+    with conn:
+        conn.execute(sql, args)
+    conn.close()
+
+
+def test_drawer_lines_carry_sensitive_and_lang(stack: Stack) -> None:
+    _db_update(
+        stack,
+        "INSERT INTO span_tags (span_id, tag, origin) VALUES (?, 'sensitive', 'rule')",
+        (SPAN_TURN_NONCONSENT,),
+    )
+    _db_update(stack, "UPDATE spans SET lang = 'non_en' WHERE span_id = ?", (SPAN_TURN_OWNER,))
+    ceo = stack.as_role(Role.CEO)
+    drawer = ceo.get(f"/api/spans/{SPAN_TURN_OWNER}/source").json()
+    by_id = {line["span_id"]: line for line in drawer["lines"]}
+    assert by_id[SPAN_TURN_NONCONSENT]["sensitive"] is True  # a sensitive NEIGHBOUR collapses
+    assert (
+        by_id[SPAN_TURN_OWNER]["lang"] == "non_en" and by_id[SPAN_TURN_OWNER]["sensitive"] is False
+    )
+    survey = ceo.get(f"/api/spans/{SPAN_ANSWER_SENSITIVE}/source").json()
+    focus = next(line for line in survey["lines"] if line["is_focus"])
+    assert focus["sensitive"] is True and focus["lang"] == "en"  # sensitive survey focus line
+    question = next(line for line in survey["lines"] if not line["is_focus"])
+    assert question["sensitive"] is False
+
+
+SPAN_ANSWER_UNCITED = span("survey_answers.csv", "response:R-904")  # exists, never shown
+
+
+def _quote_for(stack: Stack, span_id: str, text: str) -> QuoteOut:
+    template = QuoteOut.model_validate(_finding_quote(stack))
+    start = 0
+    return template.model_copy(
+        update={"span_id": span_id, "text": text, "start": start, "end": len(text)}
+    )
+
+
+def test_s3_a_survey_span_never_served_as_evidence_is_404(make_stack: StackFactory) -> None:
+    holder: dict[str, QuoteOut] = {}
+
+    def respond(request: AskRequest, request_id: str) -> AskAnswer:
+        return AskAnswer(
+            request_id=request_id,
+            status=AskStatus.ANSWERED,
+            sentences=[AskSentence(text="Mondays.", citations=[holder["q"]])],
+            message=None,
+            steps=1,
+            cost_usd=0.0,
+            latency_ms=1,
+            cached=False,
+        )
+
+    stack = make_stack(respond=respond)
+    holder["q"] = _quote_for(
+        stack, SPAN_ANSWER_UNCITED, "We revisit the same decision every Monday."
+    )
+    url = f"/api/spans/{SPAN_ANSWER_UNCITED}/source"
+    ceo, other = stack.as_role(Role.CEO), stack.as_role(Role.COACH)
+    assert ceo.get(url).status_code == 404  # valid id, real span, never served
+    assert ceo.get(url).json() == {"error": "not_found"}
+    assert ceo.get(f"/api/spans/{SPAN_ANSWER_MEMBER}/source").status_code == 200  # cited by F-1
+    assert ceo.get(f"/api/spans/{SPAN_TURN_OWNER}/source").status_code == 200  # meetings stay open
+    assert post_ask(ceo).json()["status"] == "answered"
+    assert ceo.get(url).status_code == 200  # returned to THIS session by Ask
+    assert other.get(url).status_code == 404  # the allowlist is per session
+
+
+def test_s3_a_dropped_finding_does_not_open_its_survey_spans(stack: Stack) -> None:
+    _db_update(
+        stack,
+        "INSERT INTO finding_evidence (finding_id, side, ordinal, span_id, quote_start,"
+        " quote_end, quote_text) VALUES ('F-2', 'team', 1, ?, 0, 10, 'We revisit')",
+        (SPAN_ANSWER_UNCITED,),
+    )
+    assert (
+        stack.as_role(Role.CEO).get(f"/api/spans/{SPAN_ANSWER_UNCITED}/source").status_code == 404
+    )
+
+
+def _answer(status: AskStatus, sentences: list[AskSentence]) -> Callable[..., AskAnswer]:
+    def respond(request: AskRequest, request_id: str) -> AskAnswer:
+        return AskAnswer(
+            request_id=request_id,
+            status=status,
+            sentences=sentences,
+            message="Call 07700 900123 now." if status is not AskStatus.ANSWERED else None,
+            steps=1,
+            cost_usd=0.0,
+            latency_ms=1,
+            cached=False,
+        )
+
+    return respond
+
+
+@pytest.mark.parametrize(
+    "status", [AskStatus.REFUSED, AskStatus.ERROR, AskStatus.INSUFFICIENT_EVIDENCE]
+)
+def test_d68_a_non_answered_status_never_carries_sentences(
+    make_stack: StackFactory, status: AskStatus
+) -> None:
+    probe = make_stack()
+    quote = _quote_for(probe, SPAN_ANSWER_MEMBER, "Ownership is unclear once the meeting ends.")
+    stack = make_stack(respond=_answer(status, [AskSentence(text="Leak.", citations=[quote])]))
+    body = post_ask(stack.as_role(Role.CEO)).json()
+    assert body["status"] == status.value and body["sentences"] == []
+    assert "900123" not in json.dumps(body)  # phones in messages are redacted too
+
+
+def test_d68_answered_with_no_sentences_becomes_insufficient_evidence(
+    make_stack: StackFactory,
+) -> None:
+    stack = make_stack(respond=_answer(AskStatus.ANSWERED, []))
+    body = post_ask(stack.as_role(Role.CEO)).json()
+    assert body["status"] == "insufficient_evidence" and body["sentences"] == []
+
+
+def test_d68_a_sensitive_citation_is_never_first(make_stack: StackFactory) -> None:
+    probe = make_stack()
+    sensitive = _quote_for(probe, SPAN_ANSWER_SENSITIVE, "Nobody owns the route plan")
+    plain = _quote_for(probe, SPAN_ANSWER_MEMBER, "Ownership is unclear once the meeting ends")
+    sentences = [
+        AskSentence(text="Only sensitive.", citations=[sensitive]),
+        AskSentence(text="Mixed 07700 900123.", citations=[sensitive, plain]),
+        AskSentence(text="Plain.", citations=[plain]),
+    ]
+    stack = make_stack(respond=_answer(AskStatus.ANSWERED, sentences))
+    body = post_ask(stack.as_role(Role.CEO)).json()
+    texts = [s["text"] for s in body["sentences"]]
+    assert texts[0] != "Only sensitive."  # the answer does not open with a sensitive citation
+    assert texts[-1] == "Only sensitive."
+    mixed = next(s for s in body["sentences"] if s["text"].startswith("Mixed"))
+    assert [c["sensitive"] for c in mixed["citations"]] == [False, True]
+    assert "900123" not in json.dumps(body)
+
+
+def test_phone_like_text_is_redacted_in_titles_summaries_and_glosses(stack: Stack) -> None:
+    _db_update(
+        stack,
+        "UPDATE findings SET title = 'Call 07700 900123', leadership_position = 'a 07700 900123',"
+        " team_reality = 'b 07700 900123' WHERE finding_id = 'F-1'",
+    )
+    _db_update(stack, "UPDATE survey_questions SET text = 'Ring 07700 900123 about it?'")
+    _db_update(
+        stack,
+        "UPDATE span_glosses SET gloss_en = 'Phone 07700 900123'",
+    )
+    ceo = stack.as_role(Role.CEO)
+    bodies = [
+        ceo.get("/api/findings").text,
+        ceo.get(f"/api/spans/{SPAN_ANSWER_MEMBER}/source").text,
+    ]
+    for body in bodies:
+        assert "900123" not in body
+    assert "[phone number removed]" in bodies[0]
+
+
+def test_ask_engine_timeout_returns_an_error_answer(make_stack: StackFactory) -> None:
+    def slow(request: AskRequest, request_id: str) -> AskAnswer:
+        time.sleep(1.0)
+        raise AssertionError("must not be awaited")
+
+    stack = make_stack(respond=slow)
+    stack.app.state.engine_timeout = 0.05
+    body = post_ask(stack.as_role(Role.CEO)).json()
+    assert body["status"] == "error" and body["sentences"] == []
+    conn = stack.conn()
+    assert conn.execute("SELECT status FROM ask_requests").fetchone()["status"] == "error"
+    conn.close()
+
+
+def test_a_failing_trace_write_never_breaks_the_response(
+    stack: Stack, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    from src.api.db import Database
+
+    def broken(self: Database) -> sqlite3.Connection:
+        raise RuntimeError("customer text must not be logged")
+
+    monkeypatch.setattr(Database, "connect", broken)
+    caplog.set_level(logging.DEBUG)
+    response = stack.client.get("/healthz")
+    assert response.status_code == 200
+    everything = "\n".join(r.getMessage() for r in caplog.records if not r.name.startswith("httpx"))
+    assert "RuntimeError" in everything and "customer text" not in everything
+
+
+@pytest.mark.parametrize(
+    "mutate",
+    [
+        lambda c: {**c, "aud": "someone-else"},
+        lambda c: {**c, "email_verified": False},
+        lambda c: {k: v for k, v in c.items() if k != "nonce"},
+        lambda c: {k: v for k, v in c.items() if k != "email"},
+    ],
+    ids=["wrong-aud", "email-unverified", "missing-nonce-claim", "missing-email"],
+)
+def test_s8_id_token_claim_failures_are_refused(
+    make_stack: StackFactory, mutate: Callable[[dict[str, Any]], dict[str, Any]]
+) -> None:
+    stack = make_stack(mutate_claims=mutate)
+    result = browser_login(stack, "ceo@example.com")
+    assert result.status_code == 400 and result.json() == {"error": "login_failed"}
+    assert "ft_session" not in result.headers.get("set-cookie", "")
+    assert stack.client.get("/api/me").status_code == 401
+
+
+def test_s8_a_token_response_without_an_id_token_is_refused(make_stack: StackFactory) -> None:
+    class Stripping(httpx2.AsyncBaseTransport):
+        def __init__(self, inner: httpx2.AsyncBaseTransport) -> None:
+            self.inner = inner
+
+        async def handle_async_request(self, request: httpx2.Request) -> httpx2.Response:
+            response = await self.inner.handle_async_request(request)
+            if request.url.path != "/token":
+                return response
+            body = json.loads(await response.aread())
+            body.pop("id_token")
+            return httpx2.Response(200, json=body)
+
+    stack = make_stack(transport_wrapper=Stripping)
+    result = browser_login(stack, "ceo@example.com")
+    assert result.status_code == 400 and result.json() == {"error": "login_failed"}
+    assert stack.client.get("/api/me").status_code == 401
+
+
+def test_s8_session_cookie_is_secure_over_https_after_a_full_login(
+    make_stack: StackFactory,
+) -> None:
+    stack = make_stack(base_url="https://localhost:8000")
+    callback = browser_login(stack, "ceo@example.com")
+    assert callback.status_code == 303
+    cookie = next(c for c in callback.headers.get_list("set-cookie") if c.startswith("ft_session="))
+    flags = cookie.lower()
+    assert "secure" in flags and "httponly" in flags and "samesite=lax" in flags
+    assert stack.client.get("/api/me").status_code == 200
