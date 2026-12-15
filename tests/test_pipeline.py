@@ -2728,9 +2728,12 @@ def test_int_turn_like_lines_are_never_credited_to_the_previous_speaker(
 
 
 def test_int_continuation_after_an_unresolved_speaker_is_erased_with_them(tmp_path: Path) -> None:
-    people = str(good_files()["people.csv"]) + "P-6,Quincy Marsh,Courier,Ops,P-1,no\n"
-    meeting = _meeting("[09:00] Quincy Marsh: Opening.", "carried on in the next line")
-    meeting = meeting.replace("Bram Tully (Courier)", "Zed Nobody (Visitor)")
+    # "Quincy" alone is ambiguous between two people, so the turn is unresolved (D-09)
+    people = (
+        str(good_files()["people.csv"])
+        + "P-6,Quincy Marsh,Courier,Ops,P-1,no\nP-7,Quincy Vale,Courier,Ops,P-1,no\n"
+    )
+    meeting = _meeting("[09:00] Quincy: Opening.", "carried on in the next line")
     pack = write_pack(
         tmp_path / "pack",
         {**good_files(), "people.csv": people, "meetings/2026-01-05-ops-sync.txt": meeting},
