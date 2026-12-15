@@ -72,7 +72,7 @@ def load_role_map(path: Path) -> dict[str, RoleEntry]:
     target = resolve_path(path)
     try:
         data = yaml.safe_load(target.read_text(encoding="utf-8"))
-    except (OSError, yaml.YAMLError) as exc:
+    except (OSError, ValueError, yaml.YAMLError) as exc:  # ValueError: UnicodeDecodeError
         raise RoleMapError("role map is unreadable") from exc
     entries = data.get("roles") if isinstance(data, dict) else None
     if not isinstance(entries, dict) or not entries:
@@ -129,14 +129,14 @@ class RoleDirectory:
         with self._lock:
             if stamp == self._stamp:
                 return
+            self._mapping = {}  # closed until a load succeeds: no path below can leave the old map
             self._stamp = stamp
             try:
                 self._mapping = load_role_map(self._path)
-            except RoleMapError as exc:
+            except Exception as exc:  # noqa: BLE001 - ANY failure fails closed; class name only
                 # FAIL CLOSED: a file that no longer parses (or is gone) must not keep a user you
                 # just removed signed in. An empty map: live sessions get 401 on their next
                 # request and logins get 403 until the file is fixed (the next edit reloads).
-                self._mapping = {}
                 from src.api.middleware import emit
 
                 emit(
