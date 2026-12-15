@@ -2154,3 +2154,82 @@ def test_p4_a_first_name_alone_does_not_resolve_outside_the_attendees(tmp_path: 
     )
     conn, _ = small(tmp_path, **{"meetings/2026-01-05-ops-sync.txt": meeting})
     assert len(rule_rows(conn, QuarantineRule.MEETING_UNKNOWN_SPEAKER)) == 1
+
+
+# ----------------------------------------------------------------------------- schema version guard
+
+
+def _age(db_path: Path) -> None:
+    conn = open_db(db_path)
+    conn.execute("UPDATE schema_meta SET value = '0' WHERE key = 'schema_version'")
+    conn.commit()
+    conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+    conn.close()
+
+
+def _snapshot(db_path: Path) -> tuple[bytes, int]:
+    return db_path.read_bytes(), db_path.stat().st_mtime_ns
+
+
+def test_schema_changed_db_is_not_rebuilt_without_rebuild(
+    messy_pack_dir: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    db_path = tmp_path / "old.db"
+    build_database(messy_pack_dir, db_path)
+    _age(db_path)
+    before = _snapshot(db_path)
+    assert main(["ingest", str(messy_pack_dir), "--db", str(db_path)]) == 2
+    assert json.loads(capsys.readouterr().out) == {
+        "status": "error",
+        "error": "database_schema_changed",
+        "hint": "use --rebuild",
+    }
+    assert _snapshot(db_path) == before
+    assert not list(tmp_path.glob("*.tmp-*"))
+
+
+def test_erased_db_with_an_old_schema_does_not_restore_the_person(
+    messy_pack_dir: Path, tmp_path: Path
+) -> None:
+    db_path = tmp_path / "old.db"
+    build_database(messy_pack_dir, db_path)
+    assert _erase(db_path, "K-08") == 0
+    _age(db_path)
+    before = _snapshot(db_path)
+    assert main(["ingest", str(messy_pack_dir), "--db", str(db_path)]) == 2
+    assert _snapshot(db_path) == before
+    assert b"Fenna de Wit" not in db_path.read_bytes()
+
+
+def test_rebuild_still_reingests_an_old_schema_db(messy_pack_dir: Path, tmp_path: Path) -> None:
+    db_path = tmp_path / "old.db"
+    build_database(messy_pack_dir, db_path)
+    _age(db_path)
+    assert main(["ingest", str(messy_pack_dir), "--db", str(db_path), "--rebuild"]) == 0
+    conn = open_db(db_path)
+    assert conn.execute("SELECT COUNT(*) FROM people").fetchone()[0] == 23
+
+
+def test_a_file_that_is_not_a_database_is_refused_and_a_missing_one_is_fresh(
+    messy_pack_dir: Path, tmp_path: Path
+) -> None:
+    junk = tmp_path / "junk.db"
+    junk.write_bytes(b"this is not a database")
+    assert main(["ingest", str(messy_pack_dir), "--db", str(junk)]) == 2
+    assert junk.read_bytes() == b"this is not a database"
+    assert main(["ingest", str(messy_pack_dir), "--db", str(tmp_path / "fresh.db")]) == 0
+
+
+def test_erase_on_an_old_schema_db_fails_closed(
+    messy_pack_dir: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    db_path = tmp_path / "old.db"
+    build_database(messy_pack_dir, db_path)
+    _age(db_path)
+    before = _snapshot(db_path)
+    assert _erase(db_path, "K-08") == 2
+    assert json.loads(capsys.readouterr().out) == {
+        "status": "error",
+        "error": "database_schema_changed",
+    }
+    assert _snapshot(db_path) == before
