@@ -15,7 +15,7 @@ import sqlite3
 import time
 import unicodedata
 from collections import defaultdict
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any
@@ -42,7 +42,10 @@ from src.pipeline.textio import (
     CsvMalformedError,
     CsvRecord,
     Decoded,
+    csv_dialect,
+    decode_spreadsheet,
     decode_strict,
+    normalise_header,
     parse_csv,
     split_lines,
 )
@@ -81,7 +84,10 @@ _LEADERSHIP_ROLE = re.compile(
     r"|founder|co-?founder|president)\b"
 )
 
-_TURN = re.compile(r"^\[(\d{1,2}:\d{2})(?::\d{2})?\]\s*([^:\[\]]+?)\s*:\s*(.*?)\s*$")
+_TURN = re.compile(
+    r"^\[(\d{1,2}:\d{2})(?::\d{2})?(?:\s*([AaPp])[Mm])?\]\s*([^:\[\]]+?)\s*:\s*(.*?)\s*$"
+)
+_SPEAKER_ROLE = re.compile(r"\s*\([^()]*\)\s*$")
 _HEADER_KEY = re.compile(r"^\s*(MEETING|DATE|ATTENDEES)\s*:\s*(.*?)\s*$", re.IGNORECASE)
 _FILENAME_DATE = re.compile(r"^(\d{4})-(\d{2})-(\d{2})")
 _MONTHS = {
@@ -113,7 +119,9 @@ _DATE_MDY = re.compile(
     r"^(?:(?:mon|tue|wed|thu|fri|sat|sun)[a-z]*\.?,?\s+)?([A-Za-z]+)\.?\s+(\d{1,2}),?\s+(\d{4})$",
     re.IGNORECASE,
 )
-_DATE_ISO = re.compile(r"^(\d{4})-(\d{2})-(\d{2})$")
+_DATE_ISO = re.compile(r"^(\d{4})[-/](\d{2})[-/](\d{2})$")  # 2026-09-15 and 2026/09/15
+_DATE_DOTTED = re.compile(r"^(\d{1,2})\.(\d{1,2})\.(\d{4})$")  # 15.09.2026: day first
+_DATE_SLASHED = re.compile(r"^(\d{1,2})/(\d{1,2})/(\d{4})$")  # 15/09/2026: day first if day > 12
 
 _EXTERNAL_NAME = re.compile(
     r"vendor|supplier|proposal|offer|quote|quotation|external|third[-_ ]?party|partner"
@@ -169,6 +177,10 @@ def parse_meeting_date(value: str) -> str | None:
     try:
         if m := _DATE_ISO.match(text):
             return date(int(m[1]), int(m[2]), int(m[3])).isoformat()
+        if m := _DATE_DOTTED.match(text):
+            return date(int(m[3]), int(m[2]), int(m[1])).isoformat()
+        if (m := _DATE_SLASHED.match(text)) and int(m[1]) > 12:  # otherwise D/M or M/D: unknown
+            return date(int(m[3]), int(m[2]), int(m[1])).isoformat()
         if m := _DATE_DMY.match(text):
             month = _MONTHS.get(m[2].casefold())
             if month:
@@ -180,6 +192,25 @@ def parse_meeting_date(value: str) -> str | None:
     except ValueError:
         return None
     return None
+
+
+_SCORE = re.compile(r"(\d{1,2})(?:\.0+)?(?:\s*/\s*10)?")
+
+
+def parse_score(value: str) -> tuple[int, bool] | None:
+    """(score, was it rewritten) for 1..10, also accepting `7.0` and `7/10`; None otherwise."""
+    m = _SCORE.fullmatch(value)
+    if m is None or not 1 <= int(m[1]) <= 10:
+        return None
+    return int(m[1]), m[0] != m[1]
+
+
+def turn_clock(hhmm: str, meridiem: str | None) -> str:
+    """The turn time as written, with a 12-hour clock (`10:00 pm`) turned into 24-hour."""
+    if meridiem is None:
+        return hhmm
+    hour, minute = hhmm.split(":")
+    return f"{int(hour) % 12 + (12 if meridiem.casefold() == 'p' else 0):02d}:{minute}"
 
 
 def _pointer_part(part: str | int) -> str:
@@ -298,16 +329,17 @@ def _iter_pack_paths(pack: Path) -> list[tuple[str, Path, str | None]]:
 
 
 def _sniff_csv_kind(text: str) -> FileKind | None:
-    lines = split_lines(text)
+    delimiter, has_sep = csv_dialect(text)
+    lines = split_lines(text)[int(has_sep) :]
     if not lines:
         return None
     try:
-        first = parse_csv(lines[0].text)
+        first = parse_csv(lines[0].text, delimiter)
     except CsvMalformedError:
         return None
     if not first:
         return None
-    header = {v.strip().casefold() for v in first[0].values()}
+    header = {normalise_header(v) for v in first[0].values()}
     if set(PEOPLE_REQUIRED) <= header:
         return FileKind.PEOPLE
     if set(ANSWERS_REQUIRED) <= header:
@@ -331,7 +363,7 @@ def classify(rel_path: str, data: bytes) -> FileKind:
             return FileKind.SURVEY_QUESTIONS
         if _ANSWERS_NAME.match(name):
             return FileKind.SURVEY_ANSWERS
-        decoded = decode_strict(data)
+        decoded = decode_spreadsheet(data)
         if decoded is not None:
             return _sniff_csv_kind(decoded.text) or FileKind.UNKNOWN
         return FileKind.UNKNOWN
@@ -393,6 +425,7 @@ class _Loader:
         self.counts: dict[str, int] = defaultdict(int)  # quarantine rule -> rows
         self.n_spans = 0
         self.n_responses = 0
+        self.n_answer_rows = 0  # data rows seen in survey answer files, loaded or not
         self.n_meetings = 0
         self.n_docs = 0
         self.file_ids: dict[str, str] = {}
@@ -549,13 +582,26 @@ class _Loader:
         self.quarantine(rule, Disposition.REJECTED, reason, rel_path=pf.rel_path, file_id=fid)
         self.file_rejected[fid] = True
 
-    def prepare_text(self, pf: PackFile) -> tuple[str, Decoded] | None:
-        """Decode a recognised file; records file-level rejections (encoding, empty)."""
-        decoded = decode_strict(pf.data)
+    def prepare_text(
+        self, pf: PackFile, *, spreadsheet: bool = False
+    ) -> tuple[str, Decoded] | None:
+        """Decode a recognised file; records file-level rejections (encoding, empty).
+
+        Spreadsheet exports may also be UTF-16 or Windows-1252; that is recorded as a warning.
+        """
+        decoded = decode_spreadsheet(pf.data) if spreadsheet else decode_strict(pf.data)
         if decoded is None:
             self.reject_file(pf, QuarantineRule.FILE_ENCODING, "invalid_utf8=1")
             return None
         file_id = self.add_file(pf, decoded=decoded)
+        if decoded.encoding != "utf-8":
+            self.quarantine(
+                QuarantineRule.FILE_ENCODING,
+                Disposition.WARNED,
+                f"decoded_as={decoded.encoding}",
+                rel_path=pf.rel_path,
+                file_id=file_id,
+            )
         if len(pf.data) == 0:
             self.quarantine(
                 QuarantineRule.FILE_EMPTY,
@@ -574,23 +620,25 @@ class _Loader:
         self, pf: PackFile, required: tuple[str, ...], optional: tuple[str, ...]
     ) -> tuple[str, list[CsvRecord], dict[str, int], CsvRecord] | None:
         """Parse a CSV file: (file_id, records, column index, header), or None if rejected."""
-        prepared = self.prepare_text(pf)
+        prepared = self.prepare_text(pf, spreadsheet=True)
         if prepared is None:
             return None
         file_id, decoded = prepared
-        try:
-            records = parse_csv(decoded.text)
-        except CsvMalformedError:
+        delimiter, has_sep = csv_dialect(decoded.text)
+        records = parse_csv(decoded.text, delimiter, isolate=True, header_ordinal=1 + has_sep)
+        if has_sep:
+            records[0] = replace(records[0], directive=True)
+        header = next((r for r in records if not r.is_blank), None)
+        if header is not None and header.malformed:
             self.quarantine(
                 QuarantineRule.CSV_MALFORMED,
                 Disposition.REJECTED,
-                "unterminated_quote=1",
+                "unterminated_quote=1 header=1",
                 rel_path=pf.rel_path,
                 file_id=file_id,
             )
             self.file_rejected[file_id] = True
             return None
-        header = next((r for r in records if not r.is_blank), None)
         if header is None:
             self.quarantine(
                 QuarantineRule.FILE_EMPTY,
@@ -603,7 +651,7 @@ class _Loader:
             return None
         columns: dict[str, int] = {}
         for idx, cell in enumerate(header.values()):
-            columns.setdefault(cell.strip().casefold(), idx)
+            columns.setdefault(normalise_header(cell), idx)
         missing = [name for name in required if name not in columns]
         if missing:
             self.quarantine(
@@ -679,6 +727,15 @@ class _Loader:
             file_id=file_id,
             record_id=record_id,
             locator=f"row:{rec.ordinal}",
+        )
+
+    def reject_malformed_row(
+        self, pf: PackFile, file_id: str, rec: CsvRecord, *, person_col: int | None = None
+    ) -> None:
+        """An unterminated quote costs only the line it opened on (the rows after it load)."""
+        subject = self._subject_from_cell(rec, person_col) if person_col is not None else None
+        self.reject_row(
+            pf, file_id, rec, QuarantineRule.CSV_MALFORMED, "unterminated_quote=1", subject=subject
         )
 
     # ------------------------------------------------------------------ company.json
@@ -787,6 +844,9 @@ class _Loader:
         for rec in records:
             if rec.is_blank or rec is header:
                 self.csv_structural(file_id, rec, header=rec is header)
+                continue
+            if rec.malformed:
+                self.reject_malformed_row(pf, file_id, rec, person_col=cols["person_id"])
                 continue
             if len(rec.fields) != width:
                 subject = self._subject_from_cell(rec, cols["person_id"])
@@ -911,8 +971,10 @@ class _Loader:
             )
 
     def _subject_from_cell(self, rec: CsvRecord, idx: int) -> str | None:
+        """The erasure seed from a person_id cell, spelled as in people.csv when it matches."""
         if idx < len(rec.fields):
-            return rec.fields[idx].value.strip() or None
+            cell = rec.fields[idx].value.strip().strip('"')
+            return self._canonical_person_id(cell, self._person_ids_by_key()) or None
         return None
 
     # ------------------------------------------------------------------ survey_questions.csv
@@ -927,6 +989,9 @@ class _Loader:
         for rec in records:
             if rec.is_blank or rec is header:
                 self.csv_structural(file_id, rec, header=rec is header)
+                continue
+            if rec.malformed:
+                self.reject_malformed_row(pf, file_id, rec)
                 continue
             if len(rec.fields) != width:
                 self.reject_row(
@@ -985,6 +1050,19 @@ class _Loader:
 
     # ------------------------------------------------------------------ survey_answers.csv
 
+    def _person_ids_by_key(self) -> dict[str, list[str]]:
+        by_key: dict[str, list[str]] = defaultdict(list)
+        for person_id in self.people:
+            by_key[person_id.casefold()].append(person_id)
+        return by_key
+
+    @staticmethod
+    def _canonical_person_id(cell: str, by_key: dict[str, list[str]]) -> str:
+        """The people.csv spelling of an id written in another case; unchanged if unknown or
+        ambiguous (an exact match always wins)."""
+        matches = by_key.get(cell.casefold(), [])
+        return matches[0] if len(matches) == 1 else cell
+
     def load_answers(self, files: list[PackFile]) -> None:
         @dataclass(slots=True)
         class Row:
@@ -995,6 +1073,7 @@ class _Loader:
             person_id: str
             question_id: str
             score: int
+            rewritten_score: bool
             response_id: str
             has_response_id: bool
             submitted_at: str | None
@@ -1003,6 +1082,7 @@ class _Loader:
             status: str = "loaded"
 
         rows: list[Row] = []
+        ids_by_key = self._person_ids_by_key()
         structural: list[tuple[PackFile, str, CsvRecord, bool]] = []
         seen_ids: set[str] = set()
         order = 0
@@ -1015,6 +1095,10 @@ class _Loader:
             for rec in records:
                 if rec.is_blank or rec is header:
                     structural.append((pf, file_id, rec, rec is header))
+                    continue
+                self.n_answer_rows += 1
+                if rec.malformed:
+                    self.reject_malformed_row(pf, file_id, rec, person_col=cols["person_id"])
                     continue
                 if len(rec.fields) != width:
                     self.reject_row(
@@ -1030,6 +1114,7 @@ class _Loader:
                 person_id = vals[cols["person_id"]].strip()
                 question_id = vals[cols["question_id"]].strip()
                 score_raw = vals[cols["score"]].strip()
+                person_id = self._canonical_person_id(person_id, ids_by_key)
                 subject = person_id or None  # the erasure seed, whatever the row's fate
                 if person_id not in self.people:
                     self.reject_row(
@@ -1051,7 +1136,8 @@ class _Loader:
                         subject=subject,
                     )
                     continue
-                if not (score_raw.isascii() and score_raw.isdigit() and 1 <= int(score_raw) <= 10):
+                score = parse_score(score_raw)
+                if score is None:
                     self.reject_row(
                         pf,
                         file_id,
@@ -1086,7 +1172,8 @@ class _Loader:
                         cols,
                         person_id,
                         question_id,
-                        int(score_raw),
+                        score[0],
+                        score[1],
                         response_id,
                         has_rid,
                         ts_raw if when else None,
@@ -1133,6 +1220,16 @@ class _Loader:
                     QuarantineRule.SURVEY_TIMESTAMP,
                     Disposition.REPAIRED,
                     "column=submitted_at",
+                    rel_path=row.pf.rel_path,
+                    file_id=row.file_id,
+                    record_id=record_id,
+                    locator=locator_row,
+                )
+            if row.rewritten_score:
+                self.quarantine(
+                    QuarantineRule.SURVEY_SCORE,
+                    Disposition.REPAIRED,
+                    "column=score normalised=1",
                     rel_path=row.pf.rel_path,
                     file_id=row.file_id,
                     record_id=record_id,
@@ -1358,10 +1455,11 @@ class _Loader:
             turn = _TURN.match(text)
             if turn:
                 last_turn_seen = True
-                speaker = self._resolve_speaker(turn[2], attendees)
-                words = turn[3]
+                label = _SPEAKER_ROLE.sub("", turn[3])  # `NAME (Role)`: the name is what counts
+                speaker = self._resolve_speaker(label, attendees)
+                words = turn[4]
                 if speaker is None:
-                    record_id = rec("meeting_turn", status="quarantined", hint=turn[2].strip())
+                    record_id = rec("meeting_turn", status="quarantined", hint=label.strip())
                     self.quarantine(
                         QuarantineRule.MEETING_UNKNOWN_SPEAKER,
                         Disposition.REJECTED,
@@ -1387,7 +1485,7 @@ class _Loader:
                     )
                     continue
                 record_id = rec("meeting_turn", subject=speaker)
-                start = turn.start(3)
+                start = turn.start(4)
                 seq += 1
                 self._turn_span(
                     pf,
@@ -1399,7 +1497,7 @@ class _Loader:
                     seq,
                     speaker,
                     meeting_id,
-                    turn[1],
+                    turn_clock(turn[1], turn[2]),
                     meeting_date,
                     "turn",
                 )
@@ -1648,6 +1746,20 @@ class _Loader:
                     rel_path=pattern,
                 )
 
+        questions_loaded = any(
+            pf.rel_path in self.file_ids
+            and not self.file_rejected.get(self.file_ids[pf.rel_path], False)
+            for pf in by_kind[FileKind.SURVEY_QUESTIONS]
+        )
+        if not questions_loaded:  # loud, but the run goes on: people and meetings still load
+            self.quarantine(
+                QuarantineRule.FILE_MISSING,
+                Disposition.WARNED,
+                f"kind={FileKind.SURVEY_QUESTIONS.value}",
+                rel_path="survey_questions*.csv",
+            )
+        answers_all_lost = self.n_answer_rows > 0 and self.n_responses == 0
+
         for pf in files:
             fid = self.file_ids.get(pf.rel_path)
             if fid is None:
@@ -1668,7 +1780,9 @@ class _Loader:
             " + (SELECT COUNT(*) FROM raw_files WHERE status = 'quarantined')"
         ).fetchone()[0]
         any_rejected_file = any(self.file_rejected.values())
-        status = "failed" if failed else ("partial" if any_rejected_file else "succeeded")
+        status = "failed" if failed else "succeeded"
+        if status == "succeeded" and (any_rejected_file or answers_all_lost):
+            status = "partial"
         self.conn.execute(
             "UPDATE ingest_runs SET status = ?, finished_at = ?, files_seen = ?,"
             " records_loaded = ?, records_quarantined = ? WHERE run_id = ?",

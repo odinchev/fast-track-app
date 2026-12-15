@@ -2235,3 +2235,343 @@ def test_erase_on_an_old_schema_db_fails_closed(
         "error": "database_schema_changed",
     }
     assert _snapshot(db_path) == before
+
+
+# ----------------------------------------------------------------------------- messy exports
+
+
+def _count(conn: sqlite3.Connection, table: str) -> int:
+    return int(conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0])  # noqa: S608
+
+
+def _people_text(delimiter: str = ",", header: str | None = None) -> str:
+    text = good_files()["people.csv"]
+    assert isinstance(text, str)
+    if header:
+        text = header + "\n" + text.split("\n", 1)[1]
+    return text.replace(",", delimiter)
+
+
+def _answers_with(*lines: str) -> str:
+    return "response_id,person_id,question_id,score,answer_text\n" + "".join(
+        f"{line}\n" for line in lines
+    )
+
+
+def test_int_p1_cp1252_csv_loads_with_a_warning(tmp_path: Path) -> None:
+    people = str(good_files()["people.csv"]).replace("Cleo Ward", "Zoë Ward")
+    answers = _answers_with("R-1,P-1,Q-1,9,A café owns it.")
+    conn, summary = small(
+        tmp_path,
+        **{"people.csv": people.encode("cp1252"), "survey_answers.csv": answers.encode("cp1252")},
+    )
+    assert summary.status == "succeeded"
+    assert (
+        conn.execute("SELECT full_name FROM people WHERE person_id = 'P-3'").fetchone()[0]
+        == "Zoë Ward"
+    )
+    assert conn.execute(
+        "SELECT text_redacted FROM spans WHERE source_kind = 'survey_answer'"
+    ).fetchone()[0] == ("A café owns it.")
+    rows = rule_rows(conn, QuarantineRule.FILE_ENCODING)
+    assert sorted(r["reason"] for r in rows) == ["decoded_as=cp1252"] * 2
+    assert {r["disposition"] for r in rows} == {"warned"}
+
+
+@pytest.mark.parametrize("codec", ["utf-16", "utf-16-le", "utf-16-be"])
+def test_int_p1_utf16_csv_with_a_bom_loads(tmp_path: Path, codec: str) -> None:
+    def encode(text: str) -> bytes:
+        data = text.encode(codec)
+        return (
+            data
+            if codec == "utf-16"
+            else {"utf-16-le": b"\xff\xfe", "utf-16-be": b"\xfe\xff"}[codec] + data
+        )
+
+    people = str(good_files()["people.csv"])
+    conn, summary = small(tmp_path, **{"people.csv": encode(people)})
+    assert summary.status == "succeeded"
+    assert _count(conn, "people") == 5
+    assert [r["reason"] for r in rule_rows(conn, QuarantineRule.FILE_ENCODING)] == [
+        "decoded_as=utf-16"
+    ]
+
+
+def test_int_p1_bytes_that_fit_no_encoding_are_still_rejected(tmp_path: Path) -> None:
+    conn, summary = small(tmp_path, **{"survey_questions.csv": b"question_id,text\nQ-1,\x81\x8d\n"})
+    assert [r["disposition"] for r in rule_rows(conn, QuarantineRule.FILE_ENCODING)] == ["rejected"]
+    assert summary.status == "partial"
+
+
+def test_int_p1_utf8_stays_strict_for_meetings_and_docs(tmp_path: Path) -> None:
+    conn, _ = small(tmp_path, **{"docs/latin.md": "# caf\xe9\n".encode("cp1252")})
+    assert [r["disposition"] for r in rule_rows(conn, QuarantineRule.FILE_ENCODING)] == ["rejected"]
+
+
+@pytest.mark.parametrize("delimiter", [";", "\t"])
+def test_int_p2_delimiter_is_sniffed(tmp_path: Path, delimiter: str) -> None:
+    answers = _answers_with("R-1,P-1,Q-1,9,Owned; clearly, yes").replace(",", delimiter)
+    answers = answers.replace(f"Owned; clearly{delimiter} yes", '"Owned; clearly, yes"')
+    conn, summary = small(
+        tmp_path, **{"people.csv": _people_text(delimiter), "survey_answers.csv": answers}
+    )
+    assert summary.status == "succeeded"
+    assert _count(conn, "people") == 5
+    assert conn.execute(
+        "SELECT text_redacted FROM spans WHERE source_kind = 'survey_answer'"
+    ).fetchone()[0] == ("Owned; clearly, yes")
+
+
+def test_int_p2_sep_line_is_honoured_and_kept_as_structure(tmp_path: Path) -> None:
+    people = "sep=;\n" + _people_text(";")
+    conn, summary = small(tmp_path, **{"people.csv": people})
+    assert summary.status == "succeeded"
+    assert _count(conn, "people") == 5
+    first = conn.execute(
+        "SELECT r.raw_text, r.status FROM raw_records r JOIN raw_files f USING (file_id)"
+        " WHERE f.rel_path = 'people.csv' AND r.ordinal = 1"
+    ).fetchone()
+    assert (first["raw_text"], first["status"]) == ("sep=;", "structural")
+    assert rule_rows(conn, QuarantineRule.CSV_FIELD_COUNT) == []
+
+
+def test_int_p2_header_names_are_normalised_not_guessed(tmp_path: Path) -> None:
+    header = "Person ID,Full-Name,Role,Team,Manager ID,Consent Named Quotes"
+    conn, _ = small(tmp_path, **{"people.csv": _people_text(header=header)})
+    assert _count(conn, "people") == 0  # "Full-Name" is full_name, not name: no fuzzy matching
+    assert rule_rows(conn, QuarantineRule.CSV_MISSING_COLUMN)[0]["reason"] == "missing=name"
+    header = "Person ID , NAME,Role,Team,Manager ID,Consent  Named-Quotes"
+    conn, summary = small(tmp_path / "ok", **{"people.csv": _people_text(header=header)})
+    assert summary.status == "succeeded"
+    assert _count(conn, "people") == 5
+    assert (
+        conn.execute("SELECT manager_id FROM people WHERE person_id = 'P-2'").fetchone()[0] == "P-1"
+    )
+
+
+def test_int_p2_erasure_still_scrubs_a_semicolon_file(tmp_path: Path) -> None:
+    pack = write_pack(tmp_path / "pack", {**good_files(), "people.csv": _people_text(";")})
+    db_path = tmp_path / "e.db"
+    build_database(pack, db_path)
+    assert main(["erase", "P-2", "--db", str(db_path), "--yes", "--no-rederive"]) == 0
+    conn = open_db(db_path)
+    managers = [
+        r[0] for r in conn.execute("SELECT manager_id FROM people WHERE person_id IN ('P-4','P-5')")
+    ]
+    assert managers == [None, None]
+    raw = conn.execute("SELECT raw_text FROM raw_records WHERE raw_text LIKE 'P-4;%'").fetchone()[0]
+    assert raw == "P-4;Dov Lane;Dispatcher;Ops;;yes"
+
+
+def test_int_p3_one_unbalanced_quote_costs_one_row(tmp_path: Path) -> None:
+    answers = _answers_with(
+        "R-1,P-1,Q-1,9,Fine.",
+        'R-2,P-2,Q-1,3,"He said never, honestly',
+        "R-3,P-3,Q-1,2,Also fine.",
+        'R-4,P-4,Q-1,4,"Quoted, and fine."',
+    )
+    conn, summary = small(tmp_path, **{"survey_answers.csv": answers})
+    assert summary.status == "succeeded"  # a rejected row does not make the file partial-failed
+    rows = rule_rows(conn, QuarantineRule.CSV_MALFORMED)
+    assert [(r["locator"], r["disposition"], r["reason"]) for r in rows] == [
+        ("row:3", "rejected", "unterminated_quote=1")
+    ]
+    assert sorted(r[0] for r in conn.execute("SELECT response_id FROM survey_responses")) == [
+        "R-1",
+        "R-3",
+        "R-4",
+    ]
+    raw = conn.execute(
+        "SELECT subject_person_id, line_start FROM raw_records WHERE record_id = ?",
+        (rows[0]["record_id"],),
+    ).fetchone()
+    assert (raw["subject_person_id"], raw["line_start"]) == ("P-2", 3)
+    assert (
+        conn.execute("SELECT line_start FROM raw_records WHERE raw_text LIKE 'R-3,%'").fetchone()[0]
+        == 4
+    )
+
+
+def test_int_p3_a_malformed_header_still_rejects_the_file(tmp_path: Path) -> None:
+    conn, _ = small(tmp_path, **{"survey_questions.csv": 'question_id,"text\nQ-1,Is it clear?\n'})
+    assert [r["disposition"] for r in rule_rows(conn, QuarantineRule.CSV_MALFORMED)] == ["rejected"]
+    assert _count(conn, "survey_questions") == 0
+
+
+def test_int_p4_person_id_matches_case_insensitively(tmp_path: Path) -> None:
+    answers = _answers_with("R-1, p-2 ,Q-1,3,Nobody follows up.", "R-2,P-9,Q-1,3,Unknown id.")
+    conn, _ = small(tmp_path, **{"survey_answers.csv": answers})
+    assert conn.execute("SELECT person_id FROM survey_responses").fetchall()[0][0] == "P-2"
+    assert (
+        conn.execute("SELECT person_id FROM spans WHERE source_kind = 'survey_answer'").fetchone()[
+            0
+        ]
+        == "P-2"
+    )
+    assert len(rule_rows(conn, QuarantineRule.SURVEY_UNKNOWN_PERSON)) == 1  # P-9 stays unknown
+
+
+def test_int_p4_an_ambiguous_case_match_is_not_guessed(tmp_path: Path) -> None:
+    people = str(good_files()["people.csv"]) + "p-2,Fay Moor,Courier,Ops,P-1,no\n"
+    answers = _answers_with("R-1,P-2,Q-1,3,Exact match wins.", "R-2,p-2,Q-1,4,Exact match too.")
+    conn, _ = small(tmp_path, **{"people.csv": people, "survey_answers.csv": answers})
+    assert [
+        r[0] for r in conn.execute("SELECT person_id FROM survey_responses ORDER BY response_id")
+    ][:2] == [
+        "P-2",
+        "p-2",
+    ]
+
+
+@pytest.mark.parametrize(
+    ("written", "stored"), [("7.0", 7), ("7/10", 7), ("10/10", 10), ("7.00", 7)]
+)
+def test_int_p5_scores_are_normalised_and_noted(tmp_path: Path, written: str, stored: int) -> None:
+    conn, _ = small(
+        tmp_path, **{"survey_answers.csv": _answers_with(f"R-1,P-1,Q-1,{written},Kept.")}
+    )
+    assert conn.execute("SELECT score FROM survey_responses").fetchone()[0] == stored
+    row = rule_rows(conn, QuarantineRule.SURVEY_SCORE)[0]
+    assert (row["disposition"], row["reason"]) == ("repaired", "column=score normalised=1")
+    assert _count(conn, "spans") >= 1
+
+
+@pytest.mark.parametrize("written", ["7.5", "11/10", "0/10", "7/5", "seven", "", "7.0.0"])
+def test_int_p5_other_scores_stay_rejected(tmp_path: Path, written: str) -> None:
+    # survey_responses.score is NOT NULL with a 1..10 CHECK: no way to keep a score-less answer
+    conn, _ = small(
+        tmp_path, **{"survey_answers.csv": _answers_with(f"R-1,P-1,Q-1,{written},Gone.")}
+    )
+    assert _count(conn, "survey_responses") == 0
+    assert [r["disposition"] for r in rule_rows(conn, QuarantineRule.SURVEY_SCORE)] == ["rejected"]
+
+
+def test_int_p5_plain_scores_leave_no_note(tmp_path: Path) -> None:
+    conn, _ = small(tmp_path)
+    assert rule_rows(conn, QuarantineRule.SURVEY_SCORE) == []
+
+
+def test_int_p6_missing_questions_file_is_loud(tmp_path: Path) -> None:
+    conn, summary = small(tmp_path, **{"survey_questions.csv": None})
+    assert summary.status == "partial"
+    assert summary.responses == 0
+    rows = rule_rows(conn, QuarantineRule.FILE_MISSING)
+    assert [(r["disposition"], r["reason"]) for r in rows] == [("warned", "kind=survey_questions")]
+    assert len(rule_rows(conn, QuarantineRule.SURVEY_UNKNOWN_QUESTION)) == 5
+    assert _count(conn, "people") == 5  # the rest of the pack still loads
+
+
+def test_int_p6_answers_that_all_fail_make_the_run_partial(tmp_path: Path) -> None:
+    answers = _answers_with("R-1,P-1,Q-9,5,x", "R-2,P-2,Q-9,5,y")
+    _, summary = small(tmp_path, **{"survey_answers.csv": answers})
+    assert summary.status == "partial"
+    assert summary.responses == 0
+
+
+def test_int_p6_a_pack_without_answers_rows_is_not_downgraded(tmp_path: Path) -> None:
+    _, summary = small(tmp_path, **{"survey_answers.csv": _answers_with()})
+    assert summary.status == "succeeded"
+
+
+def _meeting(*turns: str) -> str:
+    head = (
+        "MEETING: Ops sync\nDATE: 5 January 2026\n"
+        "ATTENDEES: Alba Rowe (Chief Executive); Bram Tully (Courier)\n\n"
+    )
+    return head + "".join(f"{t}\n" for t in turns)
+
+
+def test_int_p7_twelve_hour_timestamps(tmp_path: Path) -> None:
+    meeting = _meeting(
+        "[10:00 AM] Alba Rowe: Morning.",
+        "[10:00 pm] Alba Rowe: Evening.",
+        "[12:05 am] Bram Tully: Just after midnight.",
+        "[12:30PM] Bram Tully: Noon-ish.",
+    )
+    conn, _ = small(tmp_path, **{"meetings/2026-01-05-ops-sync.txt": meeting})
+    times = [
+        r[0]
+        for r in conn.execute(
+            "SELECT turn_time FROM spans WHERE source_kind = 'meeting_turn'"
+            " AND meeting_id = '2026-01-05-ops-sync' ORDER BY seq"
+        )
+    ]
+    assert times[-4:] == ["10:00", "22:00", "00:05", "12:30"]
+    assert rule_rows(conn, QuarantineRule.MEETING_MALFORMED_LINE) == []
+
+
+def test_int_p7_speaker_label_with_a_role(tmp_path: Path) -> None:
+    meeting = _meeting(
+        "[09:00] ALBA ROWE (Chief Executive): We ship Friday.", "[09:01] Bram (Courier): Ok."
+    )
+    conn, _ = small(tmp_path, **{"meetings/2026-01-05-ops-sync.txt": meeting})
+    assert rule_rows(conn, QuarantineRule.MEETING_UNKNOWN_SPEAKER) == []
+    span = conn.execute(
+        "SELECT text_redacted, char_start FROM spans WHERE text_redacted LIKE 'We ship%'"
+    ).fetchone()
+    assert span["char_start"] == len("[09:00] ALBA ROWE (Chief Executive): ")
+
+
+def test_int_p7_unknown_speaker_with_a_role_is_still_quarantined(tmp_path: Path) -> None:
+    meeting = _meeting("[09:00] Zed Nobody (Visitor): Hello.")
+    conn, _ = small(tmp_path, **{"meetings/2026-01-05-ops-sync.txt": meeting})
+    assert len(rule_rows(conn, QuarantineRule.MEETING_UNKNOWN_SPEAKER)) == 1
+    hint = conn.execute(
+        "SELECT subject_hint FROM raw_records WHERE subject_hint IS NOT NULL"
+    ).fetchone()[0]
+    assert hint == "Zed Nobody"
+
+
+@pytest.mark.parametrize(
+    ("written", "stored"),
+    [
+        ("15/09/2026", "2026-09-15"),
+        ("2026/09/15", "2026-09-15"),
+        ("15.09.2026", "2026-09-15"),
+        ("2026-09-15", "2026-09-15"),
+        ("03/09/2026", None),  # D/M or M/D: not guessed
+        ("31/02/2026", None),
+    ],
+)
+def test_int_p8_meeting_header_dates(tmp_path: Path, written: str, stored: str | None) -> None:
+    meeting = _meeting("[09:00] Alba Rowe: Hello.").replace("5 January 2026", written)
+    conn, _ = small(tmp_path, **{"meetings/ops-sync.txt": meeting})
+    row = conn.execute("SELECT meeting_date FROM meetings WHERE meeting_id = 'ops-sync'").fetchone()
+    assert (row[0] if row else None) == stored
+    if stored is None:
+        assert rule_rows(conn, QuarantineRule.MEETING_HEADER)[0]["reason"] == "unusable=DATE"
+
+
+def _ingest_and_erase(pack: Path, tmp_path: Path, person_id: str) -> sqlite3.Connection:
+    db_path = tmp_path / "erase-case.db"
+    build_database(pack, db_path)
+    assert main(["erase", person_id, "--db", str(db_path), "--yes", "--no-rederive"]) == 0
+    return open_db(db_path)
+
+
+def test_int_erasure_reaches_rejected_rows_written_in_another_case(tmp_path: Path) -> None:
+    answers = _answers_with(
+        "R-1,p-2,Q-1,3,Zebra kept? no.",  # loaded
+        'R-2,p-2,Q-2,3,"Quokka unterminated',  # malformed
+        "R-3,p-2,Q-2,3,Walrus,too,many,cells",  # wrong width
+        "R-4,P-3,Q-1,4,Another person.",
+    )
+    pack = write_pack(tmp_path / "pack", {**good_files(), "survey_answers.csv": answers})
+    conn = _ingest_and_erase(pack, tmp_path, "P-2")
+    assert (
+        conn.execute(
+            "SELECT COUNT(*) FROM raw_records WHERE subject_person_id COLLATE NOCASE = 'P-2'"
+        ).fetchone()[0]
+        == 0
+    )
+    left = " ".join(r[0] for r in conn.execute("SELECT raw_text FROM raw_records"))
+    assert not any(word in left for word in ("Zebra", "Quokka", "Walrus"))
+    assert "Another person." in left
+
+
+def test_int_erasure_scrubs_a_manager_cell_in_another_case(tmp_path: Path) -> None:
+    people = str(good_files()["people.csv"]).replace("Dispatcher,Ops,P-2", "Dispatcher,Ops,p-2")
+    pack = write_pack(tmp_path / "pack", {**good_files(), "people.csv": people})
+    conn = _ingest_and_erase(pack, tmp_path, "P-2")
+    raw = conn.execute("SELECT raw_text FROM raw_records WHERE raw_text LIKE 'P-4,%'").fetchone()[0]
+    assert raw == "P-4,Dov Lane,Dispatcher,Ops,,yes"

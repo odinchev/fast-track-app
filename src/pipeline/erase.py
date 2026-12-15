@@ -25,7 +25,7 @@ from src.contracts import (
     utc_now_iso,
 )
 from src.pipeline.ingest import norm_name
-from src.pipeline.textio import parse_csv
+from src.pipeline.textio import header_columns, parse_csv
 
 REDERIVE_TIMEOUT_S = 900
 ERASED_ATTENDEE = "[erased attendee]"
@@ -122,8 +122,8 @@ def _name_from_raw_rows(conn: sqlite3.Connection, person_id: str) -> str | None:
         ).fetchone()
         if header is None:
             continue
-        cols = [c.value.strip().casefold() for c in parse_csv(header["raw_text"])[0].fields]
-        row = parse_csv(rec["raw_text"])
+        delimiter, cols = header_columns(header["raw_text"])
+        row = parse_csv(rec["raw_text"], delimiter)
         if "name" in cols and row and cols.index("name") < len(row[0].fields):
             value = row[0].fields[cols.index("name")].value.strip()
             if value:
@@ -180,8 +180,7 @@ def _scrub_managers(conn: sqlite3.Connection, person_id: str) -> set[str]:
         ).fetchone()
         if header_row is None:
             continue
-        header = parse_csv(header_row["raw_text"])
-        cols = [c.value.strip().casefold() for c in header[0].fields] if header else []
+        delimiter, cols = header_columns(header_row["raw_text"])
         if "manager_id" not in cols:
             continue
         idx = cols.index("manager_id")
@@ -191,11 +190,11 @@ def _scrub_managers(conn: sqlite3.Connection, person_id: str) -> set[str]:
             (f["file_id"],),
         ).fetchall()
         for row in rows:
-            parsed = parse_csv(row["raw_text"])
+            parsed = parse_csv(row["raw_text"], delimiter)
             if len(parsed) != 1 or idx >= len(parsed[0].fields):
                 continue
             cell = parsed[0].fields[idx]
-            if cell.value.strip() != person_id:
+            if cell.value.strip().casefold() != person_id.casefold():
                 continue
             raw = row["raw_text"]
             conn.execute(
