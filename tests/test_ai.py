@@ -1279,3 +1279,129 @@ def test_cancel_none_behaves_as_before(pipe: Pipeline) -> None:
     )
     assert plain.status is unset.status is AskStatus.ANSWERED
     assert [s.text for s in plain.sentences] == [s.text for s in unset.sentences]
+
+
+# ------------------------------------------------------- integration fixes (re-derive, erasure)
+
+_RUN_TOTALS = "SELECT first_finding_ms, wall_ms, cost_usd, llm_calls FROM ingest_runs"
+
+
+def test_rederive_and_erasure_rederive_keep_the_first_derive_measurements(pipe: Pipeline) -> None:
+    """F1/F2: run totals describe the first complete derive; re-derives only add llm_calls rows."""
+    conn = _fresh_copy(pipe)
+    first = tuple(conn.execute(_RUN_TOTALS).fetchone())
+    assert first[0] is not None
+    rows_before = conn.execute("SELECT COUNT(*) FROM llm_calls").fetchone()[0]
+
+    derive(conn, _settings(), transport=ReplayTransport(_recording()))
+    # What erase_person does to the run, then the re-derive it triggers.
+    conn.execute("UPDATE ingest_runs SET derive_status = 'stale'")
+    conn.execute("DELETE FROM llm_cache")  # the erased closure forces real (replayed) calls
+    conn.commit()
+    derive(conn, _settings(), transport=ReplayTransport(_recording()))
+
+    assert tuple(conn.execute(_RUN_TOTALS).fetchone()) == first
+    assert conn.execute("SELECT COUNT(*) FROM llm_calls").fetchone()[0] > rows_before
+    assert conn.execute("SELECT derive_status FROM ingest_runs").fetchone()[0] == "succeeded"
+
+
+def test_incomplete_first_derive_is_completed_by_the_next_one(pipe: Pipeline) -> None:
+    """F1: a failed/partial first derive does not freeze the measurements."""
+    conn = _fresh_copy(pipe)
+    conn.execute("UPDATE ingest_runs SET derive_status = 'partial', first_finding_ms = NULL")
+    conn.execute("UPDATE ingest_runs SET wall_ms = 1, cost_usd = 0, llm_calls = 0")
+    conn.commit()
+    derive(conn, _settings(), transport=ReplayTransport(_recording()))
+    row = conn.execute(_RUN_TOTALS).fetchone()
+    assert row["wall_ms"] > 1
+    assert row["llm_calls"] > 0
+    assert row["first_finding_ms"] is not None
+
+
+class _BrokenTransport:
+    def create(self, request: ModelRequest) -> Any:
+        raise ConnectionError("synthetic outage")
+
+
+def test_failing_rederive_does_not_unmeasure_a_measured_run(pipe: Pipeline) -> None:
+    """A later failed derive leaves the stored measurements alone, and so does the next success."""
+    conn = _fresh_copy(pipe)
+    first = tuple(conn.execute(_RUN_TOTALS).fetchone())
+    assert first[0] is not None
+    conn.execute("UPDATE ingest_runs SET started_at = '2020-01-01T00:00:00+00:00'")  # days idle
+    conn.execute("DELETE FROM llm_cache")
+    conn.commit()
+
+    derive(conn, _settings(), transport=_BrokenTransport())
+    assert conn.execute("SELECT derive_status FROM ingest_runs").fetchone()[0] != "succeeded"
+    assert tuple(conn.execute(_RUN_TOTALS).fetchone()) == first
+
+    derive(conn, _settings(), transport=ReplayTransport(_recording()))
+    assert tuple(conn.execute(_RUN_TOTALS).fetchone()) == first
+
+
+def test_incomplete_first_derive_completed_later_does_not_count_idle_time(pipe: Pipeline) -> None:
+    """Failed first derive, retried days later: measured as ingest duration + the retry's time."""
+    conn = _fresh_copy(pipe)
+    conn.execute(
+        "UPDATE ingest_runs SET derive_status = 'failed', first_finding_ms = NULL,"
+        " started_at = '2020-01-01T00:00:00+00:00', finished_at = '2020-01-01T00:00:05+00:00'"
+    )
+    conn.execute("DELETE FROM llm_cache")
+    conn.commit()
+    derive(conn, _settings(), transport=ReplayTransport(_recording()))
+    row = conn.execute(_RUN_TOTALS).fetchone()
+    assert 5000 <= row["first_finding_ms"] < 3_600_000
+    assert 5000 <= row["wall_ms"] < 3_600_000
+
+
+def test_erasing_a_silent_attendee_removes_the_meeting_extract_cache_row() -> None:
+    """F4: participants' labels are in the extract prompt, so they are lineage inputs."""
+    from src.contracts import ERASURE_CLOSURE_SQL
+
+    conn = load_pack(PACK)
+    # K-06 only speaks in another meeting: here they merely attend.
+    conn.execute(
+        "INSERT INTO meeting_attendees (meeting_id, person_id, ordinal)"
+        " VALUES ('2026-01-05-leadership-weekly', 'K-06', 9)"
+    )
+    conn.commit()
+    derive(conn, _settings(), transport=ReplayTransport(_recording()))
+    closure = {r[0] for r in conn.execute(ERASURE_CLOSURE_SQL, {"person_id": "K-06"})}
+    erased_keys = [k.split(":", 1)[1] for k in closure if k.startswith("llm:")]
+    meeting_extracts = [
+        key
+        for key in erased_keys
+        if conn.execute(
+            "SELECT 1 FROM llm_cache WHERE cache_key = ? AND purpose = 'extract'", (key,)
+        ).fetchone()
+        and conn.execute(
+            "SELECT 1 FROM lineage_edges e JOIN spans s ON e.parent = 'span:' || s.span_id"
+            " WHERE e.child = ? AND s.meeting_id = '2026-01-05-leadership-weekly'",
+            (f"llm:{key}",),
+        ).fetchone()
+    ]
+    assert meeting_extracts
+
+
+def test_derive_cli_failure_is_generic_and_leaks_nothing(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """F5: an unexpected exception exits non-zero with the type name only."""
+    from src.ai import __main__ as cli
+
+    sentinel = "SENTINEL-customer-text-9f3"
+
+    def boom(*_a: object, **_k: object) -> None:
+        raise ValueError(sentinel)
+
+    monkeypatch.setattr(cli, "derive", boom)
+    assert cli.main(["derive", "--db", str(tmp_path / "x.db")]) != 0
+    out = capsys.readouterr()
+    everything = out.out + out.err + caplog.text
+    assert sentinel not in everything
+    assert "Traceback" not in everything
+    assert "ValueError" in out.err

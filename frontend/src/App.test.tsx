@@ -251,6 +251,12 @@ describe("Ask page", () => {
     expect((post.init!.headers as Record<string, string>)["X-FT-CSRF"]).toBe("1");
   });
 
+  it("marks the cost as a lower bound when a model price is unknown", async () => {
+    await ask({ ...ANSWER, price_known: false });
+    await screen.findByTestId("answer");
+    expect(screen.getByTestId("trace")).toHaveTextContent("(at least: a model price is unknown)");
+  });
+
   it("citations open the source drawer", async () => {
     await ask(ANSWER);
     const answer = await screen.findByTestId("answer");
@@ -307,6 +313,9 @@ describe("Run panel and quarantine", () => {
     expect(dlg).toHaveTextContent("Time to first finding");
     expect(dlg).toHaveTextContent("11.2s");
     expect(dlg).toHaveTextContent("$0.1412");
+    expect(dlg).toHaveTextContent("Ask latency p50");
+    expect(dlg).toHaveTextContent("4.2s");
+    expect(dlg).toHaveTextContent("11.8s");
     await userEvent.keyboard("{Escape}");
     await userEvent.click(screen.getByRole("button", { name: "3 quarantined records" }));
     const q = await screen.findByRole("dialog", { name: "3 quarantined records" });

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import subprocess
 from pathlib import Path
@@ -378,7 +379,7 @@ def test_no_docker_or_dex_anywhere() -> None:
 
 def test_branch_map_covers_every_worker() -> None:
     assert set(OWNERSHIP.branches.values()) == set(OWNERSHIP.workers)
-    assert all(b.startswith("feat/") for b in OWNERSHIP.branches)
+    assert all(b.startswith(("feat/", "fix/int-")) for b in OWNERSHIP.branches)
 
 
 def test_check_ownership_skips_orchestrator_branches(capsys: pytest.CaptureFixture[str]) -> None:
@@ -411,3 +412,30 @@ def test_leakscan_flags_record_ids_and_dated_stems() -> None:
     assert scan_text("meetings/2031-01-02-synthetic-sync.txt", corpus).ids == 1
     assert scan_text("KX-9001 and X-90011 are different", corpus).ids == 0
     assert "record id" in scan_text("X-9001", corpus).describe()
+
+
+def test_run_sh_uses_the_absolute_pack_path_after_cd() -> None:
+    """run.sh changes into the repo, so a relative pack path must not be reused after that."""
+    lines = (ROOT / "run.sh").read_text(encoding="utf-8").splitlines()
+    cd_at = next(i for i, line in enumerate(lines) if line.startswith('cd "$(dirname "$0")"'))
+    after_cd = "\n".join(lines[cd_at + 1 :])
+    assert '"$PACK"' not in after_cd
+    assert 'ingest "$PACK_ABS"' in after_cd
+
+
+def test_subagent_gate_diffs_fix_branches_against_integration(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from scripts.hooks.subagent_gate import base_ref
+
+    # Git hooks export GIT_DIR: without this, the git commands below hit the real repository.
+    for name in [k for k in os.environ if k.startswith("GIT_")]:
+        monkeypatch.delenv(name)
+
+    def on(branch: str) -> str:
+        subprocess.run(["git", "checkout", "-q", "-B", branch], cwd=tmp_path, check=True)
+        return base_ref(tmp_path)
+
+    subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
+    assert on("fix/int-ai") == "origin/feat/integration"
+    assert on("feat/ai-evals") == "main"

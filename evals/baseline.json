@@ -7,5 +7,10 @@
     "refusal_accuracy": 1.0,
     "topic_recall_at_5": 1.0,
     "verbatim_rate": 1.0
+  },
+  "ops": {
+    "note": "derive-only cost (ingest_runs.cost_usd) of the synthetic messy pack: 0.0655 and 0.0636 on 2026-12-14; eval-gate runs also include Ask calls and are not comparable. run_records = that run's ingest_runs.records_loaded; the alert compares cost per loaded record (D-86)",
+    "run_cost_usd": 0.065,
+    "run_records": 207
   }
 }

@@ -46,8 +46,8 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 # 0.4.0 (PR #3 round 4 CCRs): per-account IdP passwords, team-member person per e-mail
 # (roles.yaml), session idle timeout, proxy trust switch, AskEngine cancel signal; schema 2
-# (sessions.email_hash, sessions.last_seen_at, session_spans). 0.3.0 is the observability
-# contract on feat/integration (D-72).
+# (sessions.email_hash, sessions.last_seen_at, session_spans). Includes 0.3.0 (observability,
+# D-72: AskAnswer.price_known, RunMetricsOut Ask latency fields).
 # 0.4.1 (PR #3 round 5 CCRs): in-place schema 1 -> 2 migration in open_db; session idle
 # minimum 5 minutes.
 CONTRACT_VERSION: Final = "0.4.1"
@@ -893,6 +893,7 @@ class AskAnswer(_Frozen):
     cost_usd: float
     latency_ms: int
     cached: bool
+    price_known: bool = True  # False when a call's model had no price in contracts (SPEC §19)
 
 
 class MeOut(_Frozen):
@@ -926,6 +927,9 @@ class RunMetricsOut(_Frozen):
     cache_write_tokens: int
     records_loaded: int
     records_quarantined: int
+    ask_answers: int = 0  # Ask requests the engine finished (rate-limited ones excluded)
+    ask_p50_ms: int | None = None  # nearest-rank percentiles over those requests (SPEC §19)
+    ask_p95_ms: int | None = None
 
 
 class QuarantineSummaryOut(_Frozen):

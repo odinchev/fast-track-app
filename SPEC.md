@@ -1,6 +1,6 @@
 # SPEC: Fast Track evidence layer
 
-**Spec 0.2.0 · contracts 0.2.2 (`src/contracts.py`) · schema v1 (`src/db/schema.sql`) · 2026-12-14**
+**Spec 0.2.0 · contracts 0.3.0 (`src/contracts.py`) · schema v1 (`src/db/schema.sql`) · 2026-12-14**
 Normative words: MUST / MUST NOT / SHOULD. Decisions are cited as C1–C5 and D-nn (DECISIONS.md); acceptance checks as AC-xx (§14).
 Contracts beat prose: if this file and `src/contracts.py` or `src/db/schema.sql` disagree, the code wins. Report the mismatch as a CCR (§16).
 
@@ -261,4 +261,4 @@ The orchestrator applies it on `main`, bumps `CONTRACT_VERSION` (and `SCHEMA_VER
 ## 19. Observability (depth item, after Core; D-49)
 - **Trace per request:** every HTTP request gets a `request_id` (the trace id: 32 hex, `contracts.new_opaque_id`), returned as the `X-Trace-Id` header and as `AskAnswer.request_id`; it ties together `request_traces`, `ask_requests` and `llm_calls` (column or join) and every `TraceEvent`.
 - **Cost and latency per answer:** `AskAnswer` carries the exact USD (sum of `contracts.cost_usd` over its calls, `price_known` flag) and wall-clock ms; the Ask page footer shows trace id, cost and latency; the run panel shows run cost, time to first finding and Ask p50/p95.
-- **Paging alert:** `ops/alerts.yaml` (rules) + `uv run python -m src.ops.alerts check [--db P]` (exit 1 = page). Page on: any render-time quote verification failure; Ask error rate > 5 % or p95 > 20 s over 15 min; run cost > 2× the baseline in `evals/baseline.json`. The check reads telemetry tables only (no customer text).
+- **Paging alert:** `ops/alerts.yaml` (rules) + `uv run python -m src.ops.alerts check [--db P]` (exit 1 = page, 2 = cannot run). Render-time verification failures are stored as counts in `quote_rejections` (request id, route, count; no text). The run-cost baseline is `ops.run_cost_usd` in `evals/baseline.json`. Page on: any render-time quote verification failure; server errors (5xx) > 5 % of all requests, Ask error rate > 5 % or Ask p95 > 20 s over 15 min (D-85); run cost > 2× the baseline in `evals/baseline.json`. The check reads telemetry tables only (no customer text).

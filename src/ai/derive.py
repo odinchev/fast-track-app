@@ -109,6 +109,7 @@ class _Ctx:
     nonce: str
     t_start: float
     offset_ms: int
+    measured_before: bool  # run totals already describe a complete first derive: keep them
     quotes_rejected: int = 0
     findings_published: int = 0
     findings_dropped: int = 0
@@ -173,13 +174,23 @@ def derive(
 ) -> DeriveReport:
     t_start = time.monotonic()
     run = conn.execute(
-        "SELECT run_id, started_at, derive_status FROM ingest_runs ORDER BY started_at DESC LIMIT 1"
+        "SELECT run_id, started_at, finished_at, derive_status, first_finding_ms FROM ingest_runs"
+        " ORDER BY started_at DESC LIMIT 1"
     ).fetchone()
     if run is None:
         raise DeriveError("no ingest run: ingest a pack first")
     run_id: str = run["run_id"]
-    first_run = run["derive_status"] == "pending"
-    offset_ms = _ms_since(run["started_at"]) if first_run else 0
+    # D-42: ingest_runs' measurements describe the run's FIRST complete derive (the cost and time
+    # to process one company). Rule: only a succeeded derive writes first_finding_ms, so
+    # "first_finding_ms IS NOT NULL" means measured, whatever a later derive's status says. An
+    # unmeasured run (pending, or failed/partial earlier) is measured as ingest duration plus this
+    # derive's own time; the immediate first derive counts from ingest start instead. Idle time
+    # between a failed derive and its retry is never counted.
+    measured_before = run["first_finding_ms"] is not None
+    if run["derive_status"] == "pending":
+        offset_ms = _ms_since(run["started_at"])
+    else:
+        offset_ms = 0 if measured_before else _ms_between(run["started_at"], run["finished_at"])
     if transport is None:
         transport = make_transport(settings)
     conn.execute("UPDATE ingest_runs SET derive_status = 'running' WHERE run_id = ?", (run_id,))
@@ -202,6 +213,7 @@ def derive(
         nonce=process_nonce(),
         t_start=t_start,
         offset_ms=offset_ms,
+        measured_before=measured_before,
     )
     status = "failed"
     try:
@@ -233,17 +245,32 @@ def derive(
     )
 
 
-def _ms_since(iso: str) -> int:
+def _parse_utc(iso: str) -> datetime | None:
     try:
-        then = datetime.fromisoformat(iso.replace("Z", "+00:00"))
+        moment = datetime.fromisoformat(iso.replace("Z", "+00:00"))
     except ValueError:
+        return None
+    return moment if moment.tzinfo else moment.replace(tzinfo=UTC)
+
+
+def _ms_between(start_iso: str, end_iso: str | None) -> int:
+    start, end = _parse_utc(start_iso), _parse_utc(end_iso) if end_iso else None
+    if start is None or end is None:
         return 0
-    if then.tzinfo is None:
-        then = then.replace(tzinfo=UTC)
-    return max(0, int((datetime.now(UTC) - then).total_seconds() * 1000))
+    return max(0, int((end - start).total_seconds() * 1000))
+
+
+def _ms_since(iso: str) -> int:
+    return _ms_between(iso, datetime.now(UTC).isoformat())
 
 
 def _finalize(ctx: _Ctx, status: str) -> None:
+    if ctx.measured_before:  # a re-derive: calls stay in llm_calls, run totals stay as measured
+        ctx.conn.execute(
+            "UPDATE ingest_runs SET derive_status = ? WHERE run_id = ?", (status, ctx.run_id)
+        )
+        ctx.conn.commit()
+        return
     row = ctx.conn.execute(
         "SELECT COALESCE(SUM(CASE WHEN served_from_cache = 0 AND status <> 'budget_exceeded'"
         " THEN 1 ELSE 0 END), 0) AS calls, COALESCE(SUM(input_tokens), 0) AS i,"
@@ -265,7 +292,9 @@ def _finalize(ctx: _Ctx, status: str) -> None:
             row["r"],
             round(row["c"], 6),
             ctx.elapsed_ms(),
-            ctx.first_finding_ms,
+            ctx.first_finding_ms
+            if status == "succeeded"
+            else None,  # see the D-42 rule in derive()
             ctx.run_id,
         ),
     )
@@ -358,7 +387,13 @@ def _stage_extract(ctx: _Ctx) -> None:
             user=r.user,
             schema_model=ExtractOut,
             prompt_version=PROMPT_VERSION,
-            inputs=_span_inputs(list(u.spans)),
+            # Participants' consent labels are in the prompt, so each is a lineage input: erasing
+            # an attendee who never spoke must also remove this call's cache row.
+            inputs=_span_inputs(list(u.spans))
+            + [
+                Fingerprint(node_key(NodeType.PERSON, pid), _digest(label))
+                for pid, label in u.participants
+            ],
             params={
                 "kind": u.kind,
                 "date": u.date,

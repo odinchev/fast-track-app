@@ -59,7 +59,7 @@ Never rewrite or renumber a decision. To change one, add a new decision at the b
 - **D-39** Spend is capped at $2.00 per derive run and $0.25 per Ask answer, checked before every call. Ask is limited to 10 per minute per session and 500 characters. *Reason:* OWASP LLM06, plus a predictable demo bill. → *Ask limit updated by D-78 (per user and role; a timed-out Ask stops spending).*
 - **D-40** Costs use `contracts.PRICES` (published rates as of 2026-11-03). A model we have no price for is costed at the top tier and flagged. *Reason:* the reported cost must never be an under-estimate.
 - **D-41** Everything runs on the host via `uv` (and npm for the UI build): no Docker anywhere. *Reason:* one command on any laptop, no container runtime, and no issuer-hostname mismatch between browser and container (supersedes the earlier Dex-in-Docker plan, D-51).
-- **D-42** Time to first finding is measured from ingest start to the first verified finding committed. *Reason:* that is the wait a coach actually feels.
+- **D-42** Time to first finding is measured from ingest start to the first verified finding committed. *Reason:* that is the wait a coach actually feels. → *A re-derive no longer replaces it: D-84.*
 
 ### Evals, agents, delivery
 - **D-43** Client data never enters the repo. Golden labels reference spans by id + sha256. Tests use synthetic fixtures. CI restores the pack from a secret. Hooks, pre-commit and CI scan for copied client text. *Reason:* "treat it as real client data". → *"CI restores the pack from a secret" was replaced by D-54; see D-79.*
@@ -105,8 +105,15 @@ Never rewrite or renumber a decision. To change one, add a new decision at the b
 **Decision.** Synthesis verification rejects `injection_suspect` spans on both sides, and a candidate left without a verified quote on a side is dropped as usual. Ask may still cite such a span (the person did write it), with `injection_suspect` set so the UI badge shows. The offline recording keeps a hand-authored candidate that cites one, so the probe fails if the rule regresses.
 **Trade-off.** A genuine complaint that happens to contain instruction-like text is left out of Broken Links. That is the safer error: findings are what leadership acts on.
 
+## D-72 · How the Observability item is built
+**Context.** Core passed the end-to-end check on both packs (draft PR #5), so the depth item from D-49 was built on `feat/integration`. Trace ids, `X-Trace-Id` and the Ask footer (trace, cost, latency) already existed.
+**Decision.** → *Updated by D-85 (the error rule covers every request) and D-86 (run cost per loaded record).*
+- Contracts 0.3.0, additive only: `AskAnswer.price_known` (false when any call behind the answer had no price: the cost shown is a lower bound) and `RunMetricsOut.ask_answers / ask_p50_ms / ask_p95_ms` (nearest-rank, rate-limited requests excluded).
+- A new telemetry table `quote_rejections` (counts only) so the alert can see render-time verification failures. It is created with `CREATE TABLE IF NOT EXISTS`, so existing databases gain it without a schema version bump.
+- `src/ops/alerts.py` reads `ingest_runs`, `ask_requests` and `quote_rejections` only. Four rules in `ops/alerts.yaml`, 15-minute window. Run-cost baseline: $0.065, the derive-only cost of the synthetic pack (`ingest_runs.cost_usd`). A first draft used $0.13 from eval-gate runs, which include Ask calls; the end-to-end check showed the mismatch (it would only page at about 4× the real cost).
+**Trade-offs.** One cost baseline for every pack: a much larger pack will page on cost until the baseline is re-measured for it. Low Ask volume makes the error-rate rule sensitive (1 error in 10 requests pages); that is acceptable for a pager that must catch "Ask is broken".
+
 ## Changes after the PR #3 human review (2026-12-15)
-D-72 (Observability) is on `feat/integration` and lands on `main` with PR #5.
 
 ## D-73 · A team member's person comes from their own e-mail (replaces D-36)
 **Context.** D-36 gave the one demo team-member login the person in `FT_TEAM_MEMBER_PERSON_ID`, or, when it was unset, the first non-leadership person. The PR #3 human review found three problems. The default showed a real employee's answers to whoever signed in as the demo member. One process-wide setting means every member login sees the same person, so two members would read each other's answers. And it cannot describe more than one team member. Round 3 removed the default (fail closed); round 4 removed the setting.
@@ -128,7 +135,7 @@ D-72 (Observability) is on `feat/integration` and lands on `main` with PR #5.
 
 ## D-77 · Sessions follow access changes (updates D-31 and D-32)
 **Context.** A role was fixed at login for the whole 8-hour session. Removing an e-mail from the role file needed a restart and still left live sessions working, and there was no idle timeout.
-**Decision.** The role file is re-read when it changes (a malformed edit keeps the last good map and logs only the error class). Every request re-checks the session's role and person against the current file; on a mismatch or removal the session is deleted and the request gets 401. Sessions end after 30 minutes idle (`FT_SESSION_IDLE_MINUTES`; the last-seen time is written at most once a minute) or 8 hours in total. For the re-check the session stores an HMAC of the e-mail keyed with `FT_SESSION_SECRET` (schema 2), never the e-mail itself. → *Updated by D-80 (a role file that fails to load closes every session; session secret required; idle minimum 5 min).*
+**Decision.** The role file is re-read when it changes (a malformed edit keeps the last good map and logs only the error class). Every request re-checks the session's role and person against the current file; on a mismatch or removal the session is deleted and the request gets 401. Sessions end after 30 minutes idle (`FT_SESSION_IDLE_MINUTES`; the last-seen time is written at most once a minute) or 8 hours in total. For the re-check the session stores an HMAC of the e-mail keyed with `FT_SESSION_SECRET` (schema 2), never the e-mail itself. → *Updated by D-80 (a role file that fails to load closes every session; session secret required; idle minimum 5 min).* → *Reload made fail-closed on every error and race-free by D-82.*
 **Note.** run.sh sets `FT_SESSION_SECRET` per boot. Several server processes must share it, or each one rejects the others' sessions.
 
 ## D-78 · Ask limits follow the user, and a timed-out Ask stops spending (updates D-39)
@@ -147,7 +154,7 @@ D-72 (Observability) is on `feat/integration` and lands on `main` with PR #5.
 - **Role reload (updates D-77).** A role file that stopped parsing kept the last good map, so a user just removed kept access.
 - **Throttling behind a proxy (updates D-76).** The leftmost `X-Forwarded-For` entry, which the client writes, was trusted, and the IdP had no global ceiling left.
 - **Sessions and Ask (updates D-77, D-78).** Each process made its own session key when none was set, so sessions failed on every other process. The idle limit could be shorter than the one-minute refresh of the last-seen time. A cancelled request could skip setting the cancel signal or leak an engine slot.
-**Decision.**
+**Decision.** → *Updated by D-82 (reload fails closed on any error; the app itself enforces the demo-file rule).*
 - `config/roles.yaml` maps no team members. `config/roles.demo.yaml` maps the demo members to synthetic people, and `run.sh` uses it only for `tests/packs/messy` and refuses it for any other pack. Member logins on another pack need a role file outside the repository.
 - `contracts.open_db` upgrades a schema-1 database in place, in one transaction: it drops the disposable sessions table, applies the schema and bumps the version. An unknown version is refused before anything is written.
 - A role file that fails to load becomes an empty map: every session gets 401 and every login 403 until the file is fixed.
@@ -164,3 +171,79 @@ D-72 (Observability) is on `feat/integration` and lands on `main` with PR #5.
 - From now on, contract and schema changes, and other changes requested because of an open PR, land on `feat/integration`.
 - Work that does not depend on the open PR may still go straight to `main`.
 - What already landed on `main` stays: it is tested and green, and rewriting history needs a force push, which is denied.
+
+## D-82 · The role file fails closed on every error, and the app enforces the demo-file rule (updates D-77, D-80)
+**Context.** Oleg's review of round 5 found two gaps in D-80.
+- A role file re-saved in another encoding raised an error that the reload didn't catch, and every later request used the old map, so a removed user kept access.
+- The demo-file rule lived only in `run.sh`, so `FT_ROLE_MAP` set in `.env`, or uvicorn started directly, loaded the demo person ids on any pack.
+
+The first fix for the reload then emptied the map before loading. A request on another thread during an ordinary edit could see no users and lose its session (orchestrator review).
+**Decision.**
+- **Reload.** It loads first and publishes after, inside the lock. Any exception publishes an empty map and logs only the error class. A reader during a reload sees the old map or the new one, never an empty or half-loaded one.
+- **Demo-file check.** `create_app` refuses to start when the role file is the demo file, by name or by resolved path, unless the database's stored pack path hash equals the pipeline's hash of `tests/packs/messy`. The check in `run.sh` stays as the earlier, friendlier error.
+**Limit.** The check compares the pack's location, not its content: a different pack placed at `tests/packs/messy` itself would pass.
+**Branch (D-81).** This decision is recorded on `feat/integration`, because its code is in the open PR #3.
+
+## D-83 · Known gaps after the integration bug hunt and PRD review (2026-12-15)
+**Context.** Before the submission, a read-only bug hunt and a PRD compliance review ran on `feat/integration`. Gaps in the 7 core items with a code fix went to `fix/int-*` branches (D-84). The gaps below are recorded, not fixed: each needs a person, or falls outside the 7 core items.
+**Need a person (core items).**
+- **Evals (Core 6).** Every golden label is still `draft`, and `evals/golden/messy/judge.yaml` has no items, so the gate reports judge agreement and κ as skipped. Measuring them needs human labels of judge verdicts, passing and failing ones. Once those exist, agreement and κ should move out of the gate's optional list. Until then, SPEC §14 E3 is not met.
+- **Design (Core 7).** No one outside the team has used the UI for five minutes yet. `DESIGN.md` records only an internal critique.
+**Hand-in files.** `PLAN.md` and `AGENT_LOG.md` are still templates, and the README has no "what works / what does not / what we would not trust yet" section.
+**Messy data not handled yet (beyond the D-84 fixes).**
+- Numeric meeting dates are not parsed, and without a dated file name the meeting is quarantined.
+- Meeting header keys other than `MEETING` are not accepted.
+- A capitalised `Meetings/` folder, Markdown meeting notes, subfolders of `docs/`, and `.pdf` or `.docx` documents are classed `file.unknown_kind`.
+- Nothing stops derive when one side has no spans: Broken Links is then empty, with no message.
+- External-document detection uses the file name and the first lines. A vendor document without those cues would count as leadership evidence.
+- Derive batches answers by count, not size. One very large answer or document can exceed a call's context, and that content is then lost to an error.
+**Operations.**
+- A second pack on an existing database stops `run.sh` (exit 2). `--rebuild` is required.
+- Time to first finding equals the derive wall time, because findings are published together at the end.
+- Owner accuracy and topic recall@5 sit near their floors and vary between runs (EVALS.md).
+- Erasure leaves other people's free-text mentions of the erased person (TASKS.md item 5, policy open).
+- Old remote branches and PR refs may still hold real-pack identifiers (TASKS.md item 4, needs a human decision).
+
+## D-84 · Fixes from the integration bug hunt and PRD review (updates D-42)
+**Context.** The gaps in the 7 core items that had a code fix (D-83 lists the rest) were fixed on `fix/int-*` branches, each with a proving test, and merged into `feat/integration` (PRs #8–#12).
+**Decision.**
+- **Run measurements (ai-evals).** `ingest_runs` keeps the cost, calls, tokens, wall time and time to first finding of the run's first complete derive. A complete derive is one that succeeded, or was later marked stale by an erasure, and published a finding. A re-derive at boot or after an erasure updates only `derive_status`, and every call is still logged in `llm_calls`. A failed or partial first derive stays open, and the next derive completes it, measured from ingest start.
+- **Erasure (ai-evals, pipeline).**
+  - The extract prompt names the meeting's participants, so each participant is now a lineage input of that call. Erasing an attendee who never spoke removes the call's cache row.
+  - A person id written in another case resolves to the `people.csv` spelling. This covers loaded rows, quarantined rows and manager cells, so erasure reaches them all.
+- **Messy exports (pipeline).**
+  - CSV files fall back from UTF-8 to UTF-16 (with a BOM) and then to Windows-1252, with a warning each time.
+  - The delimiter is detected (`,` `;` tab) and an Excel `sep=` line is honoured. Header names are normalised, then matched exactly.
+  - One unterminated quote costs one row, not the file. → *Holds in every case since D-87.*
+  - Scores like `7.0` and `7/10` are accepted.
+  - A missing questions file is reported, and a run with answers but none loaded is `partial`.
+  - 12-hour turn times, `Name (Role):` speaker labels and three more meeting date formats are accepted.
+- **Derive CLI (ai-evals).** An unexpected error prints its type only, never its text, and exits 1.
+- **Harness (orchestrator).** `run.sh` passes the absolute pack path to ingest. The subagent gate diffs `fix/int-*` branches against `feat/integration`. A harness test that ran git under the pre-push hook's `GIT_DIR` changed the real repository's config; it now clears `GIT_*` first.
+**Limit.** A re-derive that fails after a measured run sets `failed`, so the next derive re-measures that run. This is rare, since re-derives replay from the cache. A score that is not a whole number from 1 to 10 still rejects its row, because the schema needs a score. → *Fixed by D-87.*
+
+## D-85 · Observability: the error rule covers every request (updates D-72)
+**Context.** The PRD's paging rule says "errors over 5% in 15 minutes". D-72 measured errors on Ask requests only.
+**Decision.** A new rule, `error_rate`, pages when more than 5% of all HTTP requests in the window ended in a server error (5xx). It reads `request_traces`, which holds route templates and status codes only. Refusals (4xx) are the server working, so they do not count. The Ask error rule stays alongside it. The other parts of the item were already in place from D-72:
+- a trace id on every request (`X-Trace-Id`, `request_traces`);
+- the exact USD cost and latency of every answer, with a flag when a price is unknown;
+- a page on any render-time quote failure, an Ask p95 over 20 s, and a run cost over twice the baseline.
+**Status.** Observability is complete as specified. The run-cost baseline is still the synthetic pack's, so a larger pack can page on cost until its own baseline is measured (D-72).
+
+## D-86 · The run-cost alert compares cost per loaded record (updates D-72)
+**Context.** Oleg's review of PR #5 asked whether the run-cost rule should page on every check for any pack that costs more than twice the synthetic pack's derive. D-72 accepted that trade-off. It is not what the rule is for: a larger company costs more because it has more evidence, not because something broke.
+**Decision.** The rule compares the latest run's cost per loaded record (`ingest_runs.cost_usd / records_loaded`) with the baseline's (`ops.run_cost_usd / ops.run_records` in `evals/baseline.json`: $0.065 over 207 records of the synthetic pack). It pages above 2×. A runaway loop, retries or a price change still raise the cost per record; a bigger pack does not. A baseline without `run_records` falls back to the plain cost ratio.
+**Trade-off.** Records are a rough measure of size: a pack of few but very long documents costs more per record and could page. The real-pack run on 2026-12-15 measured 0.57× by this rule (1.61× by the old one).
+
+## D-87 · Fixes from Oleg's review of PR #5 (updates D-84, D-86)
+**Context.** Oleg reviewed `feat/integration` at 9888b96 and asked for changes. There was one blocker and two regressions, all in the D-84 CSV changes, plus a gap D-84 claimed to close and two questions. Each fix has a test that fails without it (PRs #14–#16). The run-cost question is answered by D-86 (#15).
+**Decision.**
+- **Erasure never re-parses into a crash.** Stored rows are re-read in isolating mode and malformed ones are skipped. A malformed row is still removed through its erasure subject.
+- **Header width.** The width used to spot stray quotes comes from the first record that is neither blank nor a `sep=` line. Multi-line answers after a leading blank line load again.
+- **Damaged UTF-8 is rejected.** The Windows-1252 fallback applies only when the file holds no valid UTF-8 multi-byte sequence. Otherwise `file.encoding` rejects it, as before D-84.
+- **No silent merge.** A multi-line record is also split when one of its later lines is a whole record of the header's width on its own. The stray-quote line is quarantined, and the row it swallowed loads with its own person.
+- **Run measurements.** A run is measured once a derive has succeeded: only a succeeded derive writes `first_finding_ms`, and a later failure cannot undo it. A run completed after a failed or partial derive is measured as the ingest's duration plus the completing derive's own time, so idle time between attempts is never counted.
+**Limits.**
+- A genuine multi-line answer whose continuation line has exactly the header's number of fields is quarantined: loud, never merged.
+- A Windows-1252 file whose bytes happen to form a UTF-8 sequence is rejected.
+- A first derive that ends `partial` gets its time to first finding from the derive that completes it. If that derive mostly replays the cache, the figure is lower than the real wait.

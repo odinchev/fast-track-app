@@ -70,7 +70,7 @@ if [ -z "${FT_SESSION_SECRET:-}" ]; then FT_SESSION_SECRET=$(gen_secret); export
 echo "==> Ingest"
 # Skips when the DB already holds an ingest of this pack; --rebuild forces a fresh DB (D-29).
 # A DB at an older known schema version is upgraded in place (D-80).
-uv run --no-sync python -m src.pipeline ingest "$PACK" $REBUILD
+uv run --no-sync python -m src.pipeline ingest "$PACK_ABS" $REBUILD
 
 echo "==> Derive findings"
 uv run --no-sync python -m src.ai derive

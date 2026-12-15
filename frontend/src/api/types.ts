@@ -121,6 +121,8 @@ export interface AskAnswer {
   cost_usd: number;
   latency_ms: number;
   cached: boolean;
+  /** False when a model call behind the answer had no known price: the cost is a lower bound. */
+  price_known: boolean;
 }
 
 export interface MeOut {
@@ -154,6 +156,10 @@ export interface RunMetricsOut {
   cache_write_tokens: number;
   records_loaded: number;
   records_quarantined: number;
+  /** Ask requests the engine finished (rate-limited ones excluded). */
+  ask_answers: number;
+  ask_p50_ms: number | null;
+  ask_p95_ms: number | null;
 }
 
 export interface QuarantineSummaryOut {

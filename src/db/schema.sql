@@ -107,6 +107,14 @@ CREATE TABLE IF NOT EXISTS request_traces (           -- one row per HTTP reques
   latency_ms  INTEGER NOT NULL
 ) STRICT;
 
+CREATE TABLE IF NOT EXISTS quote_rejections (          -- render-time quote verification failures (SPEC §19)
+  request_id  TEXT NOT NULL,                            -- request_traces.request_id; counts only, no text
+  rejected_at TEXT NOT NULL,
+  route       TEXT NOT NULL,
+  count       INTEGER NOT NULL CHECK (count > 0)
+) STRICT;
+CREATE INDEX IF NOT EXISTS ix_quote_rejections_at ON quote_rejections (rejected_at);
+
 -- ============================================================ raw zone
 
 CREATE TABLE IF NOT EXISTS raw_files (

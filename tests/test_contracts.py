@@ -12,6 +12,7 @@ from pathlib import Path
 import pytest
 from pydantic import ValidationError
 
+from src import contracts as c
 from src.contracts import (
     ERASURE_CLOSURE_SQL,
     EVIDENCE_ROLES,
@@ -435,6 +436,35 @@ def test_settings_loads_anthropic_key_masked(
     from_env = Settings(_env_file=dotenv)
     assert from_env.anthropic_api_key is not None
     assert from_env.anthropic_api_key.get_secret_value() == "test-only-env-wins"
+
+
+_TS_TYPES = Path(__file__).resolve().parents[1] / "frontend" / "src" / "api" / "types.ts"
+_SERVED_MODELS = (
+    "QuoteOut",
+    "FindingOut",
+    "SourceLine",
+    "SourceDrawer",
+    "AskSentence",
+    "AskAnswer",
+    "AskRequest",
+    "MeOut",
+    "MyResponseOut",
+    "RunMetricsOut",
+    "QuestionStat",
+    "RankExplanation",
+    "QuarantineSummaryOut",
+)
+
+
+@pytest.mark.skipif(not _TS_TYPES.exists(), reason="frontend/ is not on this branch")
+@pytest.mark.parametrize("name", _SERVED_MODELS)
+def test_frontend_types_match_the_served_contracts(name: str) -> None:
+    """The UI's hand-written types (the API serves no OpenAPI document) name the same fields."""
+    text = _TS_TYPES.read_text(encoding="utf-8")
+    m = re.search(rf"(?:interface|type)\s+{name}\s*(?:=\s*)?\{{(.*?)\n\}}", text, re.S)
+    assert m is not None, f"{name} is missing from frontend/src/api/types.ts"
+    ts_fields = set(re.findall(r"^\s*(\w+)\??\s*:", m.group(1), re.M))
+    assert ts_fields == set(getattr(c, name).model_fields), name
 
 
 _V1_SESSIONS = """

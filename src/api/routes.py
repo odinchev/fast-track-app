@@ -55,6 +55,7 @@ from src.contracts import (
     redact_phones,
     utc_now_iso,
 )
+from src.ops.metrics import ask_summary
 
 router = APIRouter()
 
@@ -109,8 +110,15 @@ def _trace_id(request: Request) -> str:
     return str(trace.get("request_id", ""))
 
 
-def _quote_rejected(request: Request, count: int, route: str) -> None:
+def _quote_rejected(request: Request, conn: sqlite3.Connection, count: int, route: str) -> None:
+    """Log and store render-time verification failures: the paging alert reads the table."""
     if count:
+        with conn:
+            conn.execute(
+                "INSERT INTO quote_rejections (request_id, rejected_at, route, count)"
+                " VALUES (?, ?, ?, ?)",
+                (_trace_id(request), utc_now_iso(), route, count),
+            )
         emit(
             TraceEvent(
                 event="quote_rejected",
@@ -125,7 +133,7 @@ def _quote_rejected(request: Request, count: int, route: str) -> None:
 @router.get("/api/findings", response_model=list[FindingOut])
 def findings(request: Request, _: EvidencePrincipal, conn: Conn) -> list[FindingOut]:
     served, stats = evidence.build_findings(conn)
-    _quote_rejected(request, stats.quotes_rejected, "/api/findings")
+    _quote_rejected(request, conn, stats.quotes_rejected, "/api/findings")
     return served
 
 
@@ -171,7 +179,13 @@ def latest_run(_: EvidencePrincipal, conn: Conn) -> RunMetricsOut:
     ).fetchone()
     if row is None:
         raise HTTPException(status_code=404, detail="not_found")
-    return RunMetricsOut(**{k: row[k] for k in row.keys()})  # noqa: SIM118 - sqlite3.Row iterates values
+    asks = ask_summary(conn)
+    return RunMetricsOut(
+        **{k: row[k] for k in row.keys()},  # noqa: SIM118 - sqlite3.Row iterates values
+        ask_answers=asks.requests,
+        ask_p50_ms=asks.p50_ms,
+        ask_p95_ms=asks.p95_ms,
+    )
 
 
 _FOLDER = re.compile(r"^[A-Za-z0-9_-]{1,32}$")
@@ -343,6 +357,7 @@ async def ask(
             cost_usd=await run_in_threadpool(_recorded_cost, conn, request_id),
             latency_ms=int((time.perf_counter() - began) * 1000),
             cached=False,
+            price_known=await run_in_threadpool(_price_known, conn, request_id),
         )
     finally:
         # Also on CancelledError (shutdown, client disconnect), which `except Exception` misses:
@@ -355,11 +370,20 @@ async def ask(
     recorded = await run_in_threadpool(_recorded_cost, conn, request_id)
     if recorded > answer.cost_usd:  # never under-report what llm_calls says was spent
         answer = answer.model_copy(update={"cost_usd": recorded})
-    _quote_rejected(request, rejected, "/api/ask")
+    await run_in_threadpool(_quote_rejected, request, conn, rejected, "/api/ask")
+    price_known = await run_in_threadpool(_price_known, conn, request_id)
     await run_in_threadpool(_remember_served, request, conn, answer)
-    if answer.request_id != request_id:
-        answer = answer.model_copy(update={"request_id": request_id})
+    if answer.request_id != request_id or answer.price_known != price_known:
+        answer = answer.model_copy(update={"request_id": request_id, "price_known": price_known})
     return answer
+
+
+def _price_known(conn: sqlite3.Connection, request_id: str) -> bool:
+    """False when any model call behind this answer had no price in contracts (SPEC §19)."""
+    row = conn.execute(
+        "SELECT MIN(price_known) FROM llm_calls WHERE request_id = ?", (request_id,)
+    ).fetchone()
+    return row is None or row[0] is None or bool(row[0])
 
 
 def _remember_served(request: Request, conn: sqlite3.Connection, answer: AskAnswer) -> None:
