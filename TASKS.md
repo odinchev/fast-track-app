@@ -98,7 +98,7 @@ AC ids refer to SPEC §14. Branches and owned paths: CLAUDE.md "Ownership" and `
    - The remote branch `feat/ai-evals` (and the `refs/pull/4/*` refs of PR #4) contains commit ad7296f with real-pack record ids and meeting file names. `main` does not (squash merge).
    - `main` history contains two real record ids in an early version of `tests/test_contracts.py` (replaced in 42f4d5f).
 5. [ ] Policy question on erasure (C5): third-party free-text mentions stay, so on the real pack an erased person's full name remains in two company-document lines that name them. Confirm that company documents count as "other people's text", or ask for them to be redacted.
-6. [ ] Review draft PR #5 (`feat/integration`): the full app end to end, Observability, README and EVALS. Merge it after PR #3 is approved.
+6. [x] Review draft PR #5 (`feat/integration`): approved and merged into `main` by Oleg (48df838).
 8. [x] Delete the real-pack DB the guard hook would not let the agent delete: `e2e_r5_real.db`, `-wal`, `-shm` in the session scratchpad (path in STATUS.md / chat).
 10. [x] Delete the step-8 real-pack DB `m8_lumen.db` (and any `-wal`/`-shm`) in the session scratchpad.
 11. [ ] Delete the real-pack ingest-only DB `m9_lumen_ingest.db` (and any `-wal`/`-shm`) in the session scratchpad.
