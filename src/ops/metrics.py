@@ -47,3 +47,13 @@ def ask_summary(conn: sqlite3.Connection, since_iso: str | None = None) -> AskSu
         p50_ms=nearest_rank(latencies, 50),
         p95_ms=nearest_rank(latencies, 95),
     )
+
+
+def request_error_rate(conn: sqlite3.Connection, since_iso: str) -> float | None:
+    """Share of HTTP requests since `since_iso` that ended in a server error (5xx), or None."""
+    total, errors = conn.execute(
+        "SELECT COUNT(*), COALESCE(SUM(status_code >= 500), 0) FROM request_traces"
+        " WHERE started_at >= ?",
+        (since_iso,),
+    ).fetchone()
+    return errors / total if total else None

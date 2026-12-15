@@ -19,7 +19,7 @@ from typing import Any
 import yaml
 
 from src.contracts import Settings, open_db
-from src.ops.metrics import ask_summary
+from src.ops.metrics import ask_summary, request_error_rate
 
 ROOT = Path(__file__).resolve().parents[2]
 RULES_PATH = ROOT / "ops" / "alerts.yaml"
@@ -48,6 +48,10 @@ def _quote_rejections(conn: sqlite3.Connection, since: str, _: dict[str, Any]) -
     return float(row[0])
 
 
+def _request_error_rate(conn: sqlite3.Connection, since: str, _: dict[str, Any]) -> float | None:
+    return request_error_rate(conn, since)
+
+
 def _ask_error_rate(conn: sqlite3.Connection, since: str, _: dict[str, Any]) -> float | None:
     return ask_summary(conn, since).error_rate
 
@@ -70,6 +74,7 @@ def _run_cost_ratio(conn: sqlite3.Connection, _: str, baseline: dict[str, Any]) 
 
 METRICS: dict[str, Callable[[sqlite3.Connection, str, dict[str, Any]], float | None]] = {
     "quote_rejections": _quote_rejections,
+    "request_error_rate": _request_error_rate,
     "ask_error_rate": _ask_error_rate,
     "ask_p95_ms": _ask_p95_ms,
     "run_cost_ratio": _run_cost_ratio,
