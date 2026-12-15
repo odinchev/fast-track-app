@@ -174,20 +174,23 @@ def derive(
 ) -> DeriveReport:
     t_start = time.monotonic()
     run = conn.execute(
-        "SELECT run_id, started_at, derive_status, first_finding_ms FROM ingest_runs"
+        "SELECT run_id, started_at, finished_at, derive_status, first_finding_ms FROM ingest_runs"
         " ORDER BY started_at DESC LIMIT 1"
     ).fetchone()
     if run is None:
         raise DeriveError("no ingest run: ingest a pack first")
     run_id: str = run["run_id"]
     # D-42: ingest_runs' measurements describe the run's FIRST complete derive (the cost and time
-    # to process one company). 'Complete' = it succeeded (or was later marked stale by an erasure)
-    # and published a finding; a failed or partial first derive stays open until a later one
-    # completes it, and measures from ingest start like the first did.
-    measured_before = (
-        run["derive_status"] in ("succeeded", "stale") and run["first_finding_ms"] is not None
-    )
-    offset_ms = 0 if measured_before else _ms_since(run["started_at"])
+    # to process one company). Rule: only a succeeded derive writes first_finding_ms, so
+    # "first_finding_ms IS NOT NULL" means measured, whatever a later derive's status says. An
+    # unmeasured run (pending, or failed/partial earlier) is measured as ingest duration plus this
+    # derive's own time; the immediate first derive counts from ingest start instead. Idle time
+    # between a failed derive and its retry is never counted.
+    measured_before = run["first_finding_ms"] is not None
+    if run["derive_status"] == "pending":
+        offset_ms = _ms_since(run["started_at"])
+    else:
+        offset_ms = 0 if measured_before else _ms_between(run["started_at"], run["finished_at"])
     if transport is None:
         transport = make_transport(settings)
     conn.execute("UPDATE ingest_runs SET derive_status = 'running' WHERE run_id = ?", (run_id,))
@@ -242,14 +245,23 @@ def derive(
     )
 
 
-def _ms_since(iso: str) -> int:
+def _parse_utc(iso: str) -> datetime | None:
     try:
-        then = datetime.fromisoformat(iso.replace("Z", "+00:00"))
+        moment = datetime.fromisoformat(iso.replace("Z", "+00:00"))
     except ValueError:
+        return None
+    return moment if moment.tzinfo else moment.replace(tzinfo=UTC)
+
+
+def _ms_between(start_iso: str, end_iso: str | None) -> int:
+    start, end = _parse_utc(start_iso), _parse_utc(end_iso) if end_iso else None
+    if start is None or end is None:
         return 0
-    if then.tzinfo is None:
-        then = then.replace(tzinfo=UTC)
-    return max(0, int((datetime.now(UTC) - then).total_seconds() * 1000))
+    return max(0, int((end - start).total_seconds() * 1000))
+
+
+def _ms_since(iso: str) -> int:
+    return _ms_between(iso, datetime.now(UTC).isoformat())
 
 
 def _finalize(ctx: _Ctx, status: str) -> None:
@@ -280,7 +292,9 @@ def _finalize(ctx: _Ctx, status: str) -> None:
             row["r"],
             round(row["c"], 6),
             ctx.elapsed_ms(),
-            ctx.first_finding_ms,
+            ctx.first_finding_ms
+            if status == "succeeded"
+            else None,  # see the D-42 rule in derive()
             ctx.run_id,
         ),
     )
