@@ -62,14 +62,26 @@ def _ask_p95_ms(conn: sqlite3.Connection, since: str, _: dict[str, Any]) -> floa
 
 
 def _run_cost_ratio(conn: sqlite3.Connection, _: str, baseline: dict[str, Any]) -> float | None:
-    base = float(baseline.get("ops", {}).get("run_cost_usd", 0) or 0)
+    """Latest run's cost per loaded record over the baseline's (D-86).
+
+    Per record, so a larger company does not page just for being larger, while a runaway loop,
+    retries or a price change still do. Without `run_records` in the baseline: plain cost ratio.
+    """
+    ops = baseline.get("ops", {})
+    base_cost = float(ops.get("run_cost_usd", 0) or 0)
+    base_records = int(ops.get("run_records", 0) or 0)
     row = conn.execute(
-        "SELECT cost_usd FROM ingest_runs WHERE derive_status IN ('succeeded', 'partial')"
+        "SELECT cost_usd, records_loaded FROM ingest_runs"
+        " WHERE derive_status IN ('succeeded', 'partial')"
         " ORDER BY started_at DESC, run_id DESC LIMIT 1"
     ).fetchone()
-    if row is None or base <= 0:
+    if row is None or base_cost <= 0:
         return None
-    return float(row[0]) / base
+    if base_records <= 0:
+        return float(row[0]) / base_cost
+    if not row[1]:
+        return None
+    return (float(row[0]) / int(row[1])) / (base_cost / base_records)
 
 
 METRICS: dict[str, Callable[[sqlite3.Connection, str, dict[str, Any]], float | None]] = {
