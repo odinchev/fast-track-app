@@ -32,7 +32,8 @@ sh scripts/install_git_hooks.sh          # pre-commit and pre-push checks (contr
 
 1. `uv sync --locked`, and builds `frontend/dist` if it is missing.
 2. Ingests the pack. It skips when the database already holds this pack. `--rebuild` starts a
-   fresh database.
+   fresh database. A database made by an older schema version is refused until you pass
+   `--rebuild` once (a rebuild restores anyone erased from that database, so erase them again).
 3. Derives the findings. This step calls the Claude API: about $0.07 and one minute on the
    synthetic pack.
 4. Starts the local OIDC provider on `:5556` and the app on http://localhost:8000.
@@ -40,27 +41,29 @@ sh scripts/install_git_hooks.sh          # pre-commit and pre-push checks (contr
 On Windows, run it from Git Bash. Stop it with Ctrl-C. If the shell is killed hard, the
 provider and the app keep running: stop the processes on ports 8000 and 5556.
 
-Sign in with one of three demo accounts:
+Sign in with one of four demo accounts:
 
 | Account | Role | Sees |
 |---|---|---|
 | `ceo@example.com` | ceo | Broken Links, source drawer, Ask, run panel, quarantine |
 | `coach@example.com` | coach | the same as ceo |
-| `member@example.com` | team_member | only their own survey answers |
+| `member1@example.com` | team_member | only their own survey answers |
+| `member2@example.com` | team_member | only their own survey answers |
 
-The team member login signs in as exactly one person, set by `FT_TEAM_MEMBER_PERSON_ID`. There
-is no default: without it, `member@example.com` gets no session. For the synthetic pack:
+Roles come from `config/roles.yaml`. Each team member entry names that member's own person, and
+no two members share one (D-73). The committed file maps the two members to people of the
+synthetic pack. For a real pack, write a role file outside the repository (never commit real
+person ids) and point `FT_ROLE_MAP` at it; a member whose person is not in the pack gets no
+session. Editing the role file takes effect on the next request, without a restart.
 
-```sh
-FT_TEAM_MEMBER_PERSON_ID=K-12 ./run.sh tests/packs/messy
-```
-
-All three accounts share one demo password, which the provider prints once in the terminal at
-boot. To choose it yourself, set `FT_IDP_DEMO_PASSWORD`. The OIDC client secret, session secret
-and signing keys are generated fresh at every boot.
+Every account has its own password (D-75). The provider generates them at boot and prints each
+once in the terminal. To choose one, set `FT_IDP_PASSWORD_CEO`, `FT_IDP_PASSWORD_COACH`,
+`FT_IDP_PASSWORD_MEMBER1` or `FT_IDP_PASSWORD_MEMBER2`. The OIDC client secret, session secret
+and signing keys are generated fresh at every boot. Sessions end after 30 minutes idle or 8 hours.
 
 Configuration (all optional): `FT_DB_PATH` (default `var/fasttrack.db`), `FT_RUN_BUDGET_USD`,
-`FT_APP_BASE_URL`, `FT_OIDC_ISSUER`, `FT_IDP_PORT`, `FT_TEAM_MEMBER_PERSON_ID`. See `src/contracts.py` `Settings`.
+`FT_APP_BASE_URL`, `FT_OIDC_ISSUER`, `FT_IDP_PORT`, `FT_ROLE_MAP`, `FT_SESSION_IDLE_MINUTES`,
+`FT_TRUST_FORWARDED_FOR` (only behind a proxy you control). See `src/contracts.py` `Settings`.
 
 ## Other commands
 
@@ -71,9 +74,10 @@ uv run python -m src.pipeline erase <person_id> [--yes] [--no-rederive]
 # Paging alert check: exit 1 = page (rules in ops/alerts.yaml)
 uv run python -m src.ops.alerts check [--db PATH]
 
-# End-to-end smoke test against a running app: real sign-in for all three roles.
+# End-to-end smoke test against a running app: real sign-in for all four accounts.
 # Prints counts and statuses only. One live Ask costs about $0.02.
-FT_IDP_DEMO_PASSWORD=... uv run python scripts/e2e_smoke.py [--question "..."] [--no-ask]
+FT_IDP_PASSWORD_CEO=... FT_IDP_PASSWORD_COACH=... FT_IDP_PASSWORD_MEMBER1=... \
+FT_IDP_PASSWORD_MEMBER2=... uv run python scripts/e2e_smoke.py [--question "..."] [--no-ask]
 
 # Evals (see EVALS.md)
 uv run python -m evals.gate --offline

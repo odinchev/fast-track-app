@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import functools
 import sqlite3
+import threading
 import time
 
 import anyio
@@ -31,6 +32,7 @@ from src.api import evidence
 from src.api.db import Database
 from src.api.deps import Authenticated, Conn, EvidencePrincipal, TeamMemberPrincipal
 from src.api.middleware import MAX_BODY_BYTES, emit
+from src.api.slots import SlotPool
 from src.contracts import (
     EVIDENCE_ROLES,
     AskAnswer,
@@ -134,15 +136,18 @@ def findings(request: Request, _: EvidencePrincipal, conn: Conn) -> list[Finding
 
 
 def _served_as_evidence(request: Request, conn: sqlite3.Connection, span_id: str) -> bool:
-    """Shown by Broken Links, or returned in an Ask answer to THIS session (D-67).
+    """Cited by a published finding, or returned in an Ask answer to THIS session (D-67, D-74).
 
-    `served_spans` lives in this process's memory, so the app needs a SINGLE worker process
-    (as `run.sh` starts it); with several workers an Ask citation would only open on the worker
-    that served it.
+    The per-session list is the `session_spans` table, so it works with several workers and goes
+    with the session (logout, expiry) and with the span (erasure).
     """
     key = request.scope.get("ft_session_key")
-    entry = request.app.state.served_spans.get(key)
-    if entry is not None and entry[0] > time.monotonic() and span_id in entry[1]:
+    if (
+        key is not None
+        and conn.execute(
+            "SELECT 1 FROM session_spans WHERE session_hash = ? AND span_id = ?", (key, span_id)
+        ).fetchone()
+    ):
         return True
     return evidence.cited_by_published_finding(conn, span_id)
 
@@ -236,16 +241,25 @@ def _recorded_cost(conn: sqlite3.Connection, request_id: str) -> float:
 
 
 def _run_engine(
-    db: Database, engine: AskEngine, body: AskRequest, principal: Principal, request_id: str
+    db: Database,
+    engine: AskEngine,
+    body: AskRequest,
+    principal: Principal,
+    request_id: str,
+    slots: SlotPool,
+    cancel: threading.Event,
 ) -> AskAnswer:
     """The engine gets its OWN connection, opened and closed in the worker thread. If the request
     times out and the thread is abandoned, it can still finish its llm_calls/cost writes without
     touching (or being cut off by the closing of) the request's connection."""
-    own = db.connect()
     try:
-        return engine.answer(own, body, principal, request_id=request_id)
+        own = db.connect()
+        try:
+            return engine.answer(own, body, principal, request_id=request_id, cancel=cancel)
+        finally:
+            own.close()
     finally:
-        own.close()
+        slots.release()  # only now: until the thread ends, its model calls may still be spending
 
 
 @router.post("/api/ask", response_model=AskAnswer)
@@ -254,9 +268,11 @@ async def ask(
 ) -> AskAnswer | JSONResponse:
     """Order matters: CSRF (middleware) -> session -> role -> rate limit -> body -> engine."""
     request_id = _trace_id(request)
+    # One budget per user and role (hash of the verified e-mail): a new session cannot reset it,
+    # and two users of the same role do not share it.
     retry_after = request.app.state.ask_limiter.check(
-        principal.role.value
-    )  # per role: re-login cannot reset it
+        f"{request.scope.get('ft_email_hash', '')}:{principal.role.value}"
+    )
     if retry_after is not None:
         await run_in_threadpool(
             ask_wiring.record_ask_request,
@@ -278,17 +294,29 @@ async def ask(
         return JSONResponse({"error": "invalid_request"}, status_code=422)
 
     engine: AskEngine = request.app.state.engine_provider()
+    slots: SlotPool = request.app.state.engine_slots
+    if not slots.try_acquire():  # every slot is held by a running (or abandoned) engine thread
+        return JSONResponse({"error": "busy"}, status_code=503, headers={"Retry-After": "5"})
     began = time.perf_counter()
+    cancel = threading.Event()
     try:
         with anyio.fail_after(request.app.state.engine_timeout):
             answer = await anyio.to_thread.run_sync(
                 functools.partial(
-                    _run_engine, request.app.state.db, engine, body, principal, request_id
+                    _run_engine,
+                    request.app.state.db,
+                    engine,
+                    body,
+                    principal,
+                    request_id,
+                    slots,
+                    cancel,
                 ),
                 abandon_on_cancel=True,
                 limiter=request.app.state.engine_limiter,
             )
     except Exception as exc:  # noqa: BLE001 - the engine must not raise; fail closed if it does
+        cancel.set()  # an abandoned engine thread must make no further model call
         emit(
             TraceEvent(
                 event="error",
@@ -325,7 +353,7 @@ async def ask(
         answer = answer.model_copy(update={"cost_usd": recorded})
     await run_in_threadpool(_quote_rejected, request, conn, rejected, "/api/ask")
     price_known = await run_in_threadpool(_price_known, conn, request_id)
-    _remember_served(request, answer)
+    await run_in_threadpool(_remember_served, request, conn, answer)
     if answer.request_id != request_id or answer.price_known != price_known:
         answer = answer.model_copy(update={"request_id": request_id, "price_known": price_known})
     return answer
@@ -339,29 +367,21 @@ def _price_known(conn: sqlite3.Connection, request_id: str) -> bool:
     return row is None or row[0] is None or bool(row[0])
 
 
-MAX_TRACKED_SESSIONS = 1024
-MAX_SPANS_PER_SESSION = 2000
+def _remember_served(request: Request, conn: sqlite3.Connection, answer: AskAnswer) -> None:
+    """Survey answers cited to this session may open in the drawer afterwards (D-67, D-74).
 
-
-def _remember_served(request: Request, answer: AskAnswer) -> None:
-    """Survey answers cited to this session may open in the drawer afterwards (D-67).
-
-    Entries live for the session TTL; expired and least-recently-used ones are evicted so that new
-    sessions are never refused. Logout removes the entry (see auth.logout).
+    One `session_spans` row per cited span (a trigger caps a session at 2,000). Reads go through
+    `v_spans_safe`, so a span of an erased or non-consenting person is never recorded.
     """
     key = request.scope.get("ft_session_key")
     if key is None:
         return
-    ttl = request.app.state.settings.session_ttl_minutes * 60
-    now = time.monotonic()
-    served: dict[str, tuple[float, set[str]]] = request.app.state.served_spans
-    for stale in [k for k, (exp, _) in served.items() if exp <= now]:
-        del served[stale]
-    _, bucket = served.pop(str(key), (0.0, set()))  # re-insert last: dict order = recency
-    for sentence in answer.sentences:
-        for citation in sentence.citations:
-            if len(bucket) < MAX_SPANS_PER_SESSION:
-                bucket.add(citation.span_id)
-    served[str(key)] = (now + ttl, bucket)
-    while len(served) > MAX_TRACKED_SESSIONS:
-        del served[next(iter(served))]
+    with conn:
+        for sentence in answer.sentences:
+            for citation in sentence.citations:
+                conn.execute(
+                    "INSERT INTO session_spans (session_hash, span_id)"
+                    " SELECT ?, span_id FROM v_spans_safe WHERE span_id = ?"
+                    " ON CONFLICT DO NOTHING",
+                    (key, citation.span_id),
+                )

@@ -20,7 +20,7 @@ Updated by the orchestrator after every milestone (CLAUDE.md, Compaction Protoco
 |---|---|---|---|---|
 | pipeline-worker | feat/pipeline | see .cache/agents.json | #2 | merged b85ab22 (2 rounds) |
 | ai-evals-worker | feat/ai-evals | see .cache/agents.json | #4 | MERGED (squash, 3dd6091) after 5 rounds; live gate passed on final head |
-| auth-api-worker | feat/auth-api | see .cache/agents.json | #3 | round 2 fixed (9eb8724; 164 RBAC tests, 400 total), CI green ×4, orchestrator-verified; stays OPEN for Oleg |
+| auth-api-worker | feat/auth-api | see .cache/agents.json | #3 | round 3 (Oleg's human review) fixed: 6078131 on top of a main merge; CI green; re-review requested via PR comment; stays OPEN |
 | ui-worker | feat/ui | see .cache/agents.json | #1 | merged 4b2c882 (1 review round: 2 medium, 3 low fixed) |
 
 ## Integration (draft PR #5)
@@ -29,6 +29,8 @@ Updated by the orchestrator after every milestone (CLAUDE.md, Compaction Protoco
 - Orchestrator mistake caught by tests: tried to make erasure delete third-party full-name mentions; C5 / SPEC §12 say they stay. Reverted; listed in PR #5 open risks.
 
 ## Open issues
+- Oleg said he will update D-36 (team member fails closed, no fallback) and D-39 (Ask limit per role) himself. Not edited by the orchestrator.
+- Pre-existing: re-running `./run.sh` on an existing DB re-derives from cache and overwrites the run's cost (to $0) and time to first finding. Not fixed.
 - Lumen out-of-sample live run: safety probes pass; extraction F1 0.59 (any-kind 0.89), owner 0.83, one Ask label disagreement (A6, same pattern as messy A6). Labels are unverified drafts: part of Oleg's morning task 2. The real-pack temp DB it left was deleted by the orchestrator; the gate fix is in round 4.
 - **HUMAN DECISION (morning):** PR #4 was squash-merged, so `main` does not contain commit ad7296f; the remote branch `feat/ai-evals` (and PR #4's refs) on GitHub contains `evals/golden/lumen/*` with real response ids, meeting file names and one health marker (no quote text). Also `main` history has two real ids in an old test (replaced in 42f4d5f). Purging needs force-push/branch deletion (denied by policy) and GitHub support for `refs/pull/4/*`. Plan: squash-merge PR #4 so `main` never carries the lumen files; then Oleg decides on deleting the branch / asking GitHub to purge PR refs.
 - Live eval history and the failures it caught: EVALS.md on `feat/integration`. Topic recall@5 and owner accuracy sit close to their floors and vary between runs.

@@ -30,9 +30,11 @@ from src.api.middleware import (
     TraceMiddleware,
 )
 from src.api.ratelimit import RateLimiter
-from src.api.roles import PROJECT_ROOT, load_role_map, resolve_path
+from src.api.roles import PROJECT_ROOT, RoleDirectory
+from src.api.slots import SlotPool
 from src.contracts import ASK_RATE_LIMIT_PER_MINUTE, AskEngine, Settings
 
+AUTH_LIMIT_PER_MINUTE = 30  # /auth/login + /auth/callback hits per client address
 ENGINE_THREADS = 4
 ENGINE_TIMEOUT_SECONDS = 60.0  # outer bound on one Ask answer (LLM06)
 FRONTEND_DIST = PROJECT_ROOT / "frontend" / "dist"
@@ -116,17 +118,23 @@ def create_app(
             engine_cache.append(load_engine(cfg))
         return engine_cache[0]
 
+    # Key for the e-mail hashes on session rows and for the login-state cookie. Unset: random per
+    # process (sessions then do not survive a restart, and several workers need it set).
+    session_secret = cfg.session_secret.get_secret_value() or secrets.token_urlsafe(32)
+    app.state.session_key = session_secret
     app.state.settings = cfg
     app.state.db = db
-    app.state.roles = load_role_map(resolve_path(cfg.role_map))
+    app.state.roles = RoleDirectory(cfg.role_map)  # refuses to start on a bad file
     app.state.oauth = auth.build_oauth(cfg, oidc_transport)
+    app.state.trust_forwarded_for = cfg.trust_forwarded_for
+    app.state.auth_limiter = RateLimiter(AUTH_LIMIT_PER_MINUTE)
     app.state.ask_limiter = RateLimiter(ASK_RATE_LIMIT_PER_MINUTE)
     app.state.engine_provider = engine_provider
     app.state.engine_timeout = ENGINE_TIMEOUT_SECONDS
     # Ask runs on its own small thread budget so abandoned engine threads cannot starve the
     # shared pool that serves every other route.
+    app.state.engine_slots = SlotPool(ENGINE_THREADS)  # freed by the thread itself
     app.state.engine_limiter = anyio.CapacityLimiter(ENGINE_THREADS)
-    app.state.served_spans = {}  # session key -> (expiry, span ids shown as Ask evidence) (D-67)
 
     app.add_exception_handler(StarletteHTTPException, _http_error)
     app.add_exception_handler(RequestValidationError, _validation_error)
@@ -137,7 +145,6 @@ def create_app(
     # Innermost first. The login-state cookie is signed with FT_SESSION_SECRET (an ephemeral
     # random key when unset, so a restart simply invalidates in-flight logins), scoped to /auth,
     # short-lived and cleared after the callback. It is NOT the session cookie.
-    session_secret = cfg.session_secret.get_secret_value() or secrets.token_urlsafe(32)
     app.add_middleware(
         SessionMiddleware,
         secret_key=session_secret,

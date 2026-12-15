@@ -1186,3 +1186,96 @@ def test_report_synthetic_flag_follows_the_pack_path_not_its_name() -> None:
     source = inspect.getsource(gate.live)
     assert "MESSY_PACK.resolve()" in source
     assert 'name == "messy"' not in source
+
+
+# ------------------------------------------------------------------------------- cancellation
+
+
+class _CancellingTransport(ReplayTransport):
+    """Serves the recording, and sets `cancel` once `after` model calls have been served."""
+
+    def __init__(self, recording: dict[str, Any], cancel: Any, after: int) -> None:
+        super().__init__(recording)
+        self._cancel = cancel
+        self._after = after
+
+    def create(self, request: ModelRequest) -> Any:
+        raw = super().create(request)
+        if len(self.requests) >= self._after:
+            self._cancel.set()
+        return raw
+
+
+def _answer_with(
+    conn: sqlite3.Connection, transport: ReplayTransport, question: str, cancel: Any
+) -> AskAnswer:
+    return Engine(_settings(), transport).answer(
+        conn,
+        AskRequest(question=question),
+        Principal(role=Role.CEO),
+        request_id=new_opaque_id(),
+        cancel=cancel,
+    )
+
+
+def test_cancel_set_before_the_call_makes_no_model_call(pipe: Pipeline) -> None:
+    import threading
+
+    conn = _fresh_copy(pipe)
+    cancel = threading.Event()
+    cancel.set()
+    replay = ReplayTransport(_recording())
+    answer = _answer_with(
+        conn, replay, pipe.questions["A1"].replace("overtime", "overtime now"), cancel
+    )
+    assert answer.status is AskStatus.ERROR
+    assert answer.sentences == []
+    assert replay.requests == []
+    row = conn.execute("SELECT status FROM ask_requests WHERE request_id = ?", (answer.request_id,))
+    assert row.fetchone()["status"] == "error"
+
+
+def test_cancel_set_mid_run_stops_further_calls_and_keeps_telemetry(
+    pipe: Pipeline, caplog: pytest.LogCaptureFixture
+) -> None:
+    import threading
+
+    conn = _fresh_copy(pipe)
+    conn.execute("DELETE FROM ask_cache")
+    conn.commit()
+    caplog.set_level("INFO", logger="ft.trace")
+    cancel = threading.Event()
+    transport = _CancellingTransport(_recording(), cancel, after=1)
+    answer = _answer_with(conn, transport, pipe.questions["A1"], cancel)
+    asks = [r for r in transport.requests if r.purpose is LlmPurpose.ASK_STEP]
+    assert len(asks) == 1  # the first call finished; no tool step or second call followed
+    assert answer.status is AskStatus.ERROR
+    assert answer.sentences == []
+    assert answer.steps == 1
+    calls = conn.execute(
+        "SELECT COUNT(*) FROM llm_calls WHERE request_id = ?", (answer.request_id,)
+    ).fetchone()[0]
+    assert calls == 1
+    row = conn.execute(
+        "SELECT status, steps FROM ask_requests WHERE request_id = ?", (answer.request_id,)
+    ).fetchone()
+    assert (row["status"], row["steps"]) == ("error", 1)
+    logged = "\n".join(r.getMessage() for r in caplog.records)
+    assert "Cancelled" in logged
+    assert pipe.questions["A1"] not in logged
+
+
+def test_cancel_none_behaves_as_before(pipe: Pipeline) -> None:
+    import threading
+
+    conn = _fresh_copy(pipe)
+    conn.execute("DELETE FROM ask_cache")
+    conn.commit()
+    plain = _answer_with(conn, ReplayTransport(_recording()), pipe.questions["A1"], None)
+    conn.execute("DELETE FROM ask_cache")
+    conn.commit()
+    unset = _answer_with(
+        conn, ReplayTransport(_recording()), pipe.questions["A1"], threading.Event()
+    )
+    assert plain.status is unset.status is AskStatus.ANSWERED
+    assert [s.text for s in plain.sentences] == [s.text for s in unset.sentences]

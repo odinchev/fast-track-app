@@ -1,7 +1,13 @@
 # Server-side e-mail -> role allowlist (D-31). Authorisation is decided here, never by the IdP:
 # an e-mail that is not listed gets 403 after a successful login and no session is created.
-# Roles: ceo | coach | team_member. Keys are compared lower-cased.
+# Roles: ceo | coach | team_member. Keys are compared lower-cased. The file is re-read when it
+# changes. Every team_member entry names its OWN person_id (no two may share one), so a team
+# member only ever sees their own answers.
+#
+# These ids belong to the synthetic pack in tests/packs/messy. Never put real person ids here:
+# for a real pack use a file OUTSIDE the repository and point FT_ROLE_MAP at it.
 roles:
   ceo@example.com: ceo
   coach@example.com: coach
-  member@example.com: team_member
+  member1@example.com: {role: team_member, person_id: K-12}
+  member2@example.com: {role: team_member, person_id: K-14}

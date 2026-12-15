@@ -19,6 +19,7 @@ import hashlib
 import html
 import json
 import logging
+import os
 import re
 import secrets
 import sqlite3
@@ -26,6 +27,7 @@ import threading
 import time
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qsl, urlsplit
@@ -45,7 +47,7 @@ from src.ai.client import ModelRequest, RawResponse, ToolCall
 from src.api.app import create_app
 from src.api.ask import StubAskEngine
 from src.api.roles import PROJECT_ROOT, RoleMapError, load_role_map, role_for
-from src.api.sessions import COOKIE_NAME, create_session, hash_token
+from src.api.sessions import COOKIE_NAME, create_session, email_hash, hash_token
 from src.contracts import (
     MODEL_ROUTES,
     AskAnswer,
@@ -76,8 +78,21 @@ BASE = "http://localhost:8000"
 ISSUER = "http://localhost:5556"
 CLIENT_SECRET = "test-only-client-secret"
 SESSION_SECRET = "test-only-session-secret"
-DEMO_PASSWORD = "test-only-password"
-ROLES_FILE = PROJECT_ROOT / "config" / "roles.yaml"
+EMAILS = (
+    "ceo@example.com",
+    "coach@example.com",
+    "member1@example.com",
+    "member2@example.com",
+)
+PASSWORDS = {e: f"test-only-pw-{i}-{e.split('@')[0]}" for i, e in enumerate(EMAILS)}  # one each
+ROLES_FILE = PROJECT_ROOT / "config" / "roles.yaml"  # the committed file (synthetic-pack ids)
+TEST_ROLES = (
+    "roles:\n"
+    "  ceo@example.com: ceo\n"
+    "  coach@example.com: coach\n"
+    "  member1@example.com: {role: team_member, person_id: P-903}\n"
+    "  member2@example.com: {role: team_member, person_id: P-904}\n"
+)
 CSRF = {"Origin": BASE, "X-FT-CSRF": "1"}
 
 MEMBER_PERSON = "P-903"  # first non-leadership person of the synthetic pack
@@ -93,6 +108,7 @@ class RecordingEngine:
 
     def __init__(self, respond: Callable[[AskRequest, str], AskAnswer] | None = None) -> None:
         self.calls: list[tuple[str, Role, str]] = []
+        self.cancels: list[threading.Event | None] = []
         self._respond = respond
 
     def answer(
@@ -102,7 +118,9 @@ class RecordingEngine:
         principal: Principal,
         *,
         request_id: str,
+        cancel: threading.Event | None = None,
     ) -> AskAnswer:
+        self.cancels.append(cancel)
         self.calls.append((request.question, principal.role, request_id))
         if self._respond is not None:
             return self._respond(request, request_id)
@@ -122,21 +140,39 @@ class Stack:
     def conn(self) -> sqlite3.Connection:
         return open_db(self.db_path, apply_schema=False)
 
-    def session_for(self, role: Role, person_id: str | None = None) -> str:
-        """Test-only helper: a valid session cookie without going through the IdP."""
+    def session_for(
+        self, role: Role, person_id: str | None = None, email: str | None = None
+    ) -> str:
+        """Test-only helper: a valid session cookie without going through the IdP.
+
+        The e-mail defaults to the demo account of the role (or of the person)."""
         if role is Role.TEAM_MEMBER:
             person_id = person_id or MEMBER_PERSON
+        if email is None:
+            email = {
+                Role.CEO: "ceo@example.com",
+                Role.COACH: "coach@example.com",
+            }.get(role) or (
+                "member2@example.com" if person_id == "P-904" else "member1@example.com"
+            )
         conn = self.conn()
         try:
-            return create_session(conn, Principal(role=role, person_id=person_id), ttl_minutes=60)
+            return create_session(
+                conn,
+                Principal(role=role, person_id=person_id),
+                email_digest=email_hash(SESSION_SECRET, email),
+                ttl_minutes=60,
+            )
         finally:
             conn.close()
 
-    def as_role(self, role: Role, person_id: str | None = None) -> TestClient:
+    def as_role(
+        self, role: Role, person_id: str | None = None, email: str | None = None
+    ) -> TestClient:
         return TestClient(
             self.app,
             base_url=BASE,
-            cookies={COOKIE_NAME: self.session_for(role, person_id)},
+            cookies={COOKIE_NAME: self.session_for(role, person_id, email)},
             follow_redirects=False,
         )
 
@@ -150,8 +186,8 @@ def make_stack(
 ) -> Iterator[StackFactory]:
     monkeypatch.setenv("FT_OIDC_CLIENT_SECRET", CLIENT_SECRET)
     monkeypatch.setenv("FT_SESSION_SECRET", SESSION_SECRET)
-    monkeypatch.setenv("FT_IDP_DEMO_PASSWORD", DEMO_PASSWORD)
-    monkeypatch.delenv("FT_TEAM_MEMBER_PERSON_ID", raising=False)
+    default_roles = tmp_path / "roles.yaml"
+    default_roles.write_text(TEST_ROLES, encoding="utf-8")
     db_path = tmp_path / "fasttrack.db"
     target = sqlite3.connect(db_path)
     seeded_db.backup(target)
@@ -162,25 +198,27 @@ def make_stack(
         *,
         base_url: str = BASE,
         issuer: str = ISSUER,
-        role_map: Path = ROLES_FILE,
+        role_map: Path | None = None,
+        session_idle_minutes: int = 30,
         respond: Callable[[AskRequest, str], AskAnswer] | None = None,
         idp_issuer: str | None = None,
         idp_clock: Callable[[], float] = time.time,
         mutate_claims: Callable[[dict[str, Any]], dict[str, Any]] | None = None,
         transport_wrapper: Callable[[httpx2.AsyncBaseTransport], httpx2.AsyncBaseTransport]
         | None = None,
-        team_member_person_id: str | None = MEMBER_PERSON,
     ) -> Stack:
         settings = Settings(
             _env_file=None,
             db_path=db_path,
             app_base_url=base_url,
             oidc_issuer=issuer,
-            role_map=role_map,
-            team_member_person_id=team_member_person_id,
+            role_map=role_map or default_roles,
+            session_idle_minutes=session_idle_minutes,
         )
         idp_settings = settings.model_copy(update={"oidc_issuer": idp_issuer or issuer})
-        idp = create_idp(idp_settings, clock=idp_clock, mutate_claims=mutate_claims)
+        idp = create_idp(
+            idp_settings, demo_passwords=PASSWORDS, clock=idp_clock, mutate_claims=mutate_claims
+        )
         transport: httpx2.AsyncBaseTransport = httpx2.ASGITransport(app=idp)
         if transport_wrapper is not None:
             transport = transport_wrapper(transport)
@@ -485,9 +523,13 @@ def test_s2_healthz_is_open(stack: Stack) -> None:
 
 def test_s2_role_file_maps_known_emails_and_rejects_unknown_ones() -> None:
     mapping = load_role_map(ROLES_FILE)
-    assert role_for(mapping, "CEO@example.com ") is Role.CEO
-    assert role_for(mapping, "coach@example.com") is Role.COACH
-    assert role_for(mapping, "member@example.com") is Role.TEAM_MEMBER
+    assert (entry := role_for(mapping, "CEO@example.com ")) is not None and entry.role is Role.CEO
+    assert (
+        entry := role_for(mapping, "coach@example.com")
+    ) is not None and entry.role is Role.COACH
+    assert (
+        entry := role_for(mapping, "member1@example.com")
+    ) is not None and entry.role is Role.TEAM_MEMBER
     assert role_for(mapping, "stranger@example.com") is None
 
 
@@ -762,10 +804,17 @@ def test_s5_without_src_ai_the_default_engine_declines(
     target = sqlite3.connect(path)
     seeded_db.backup(target)
     target.close()
-    settings = Settings(_env_file=None, db_path=path, role_map=ROLES_FILE)
+    settings = Settings(
+        _env_file=None, db_path=path, role_map=ROLES_FILE, session_secret=SecretStr(SESSION_SECRET)
+    )
     app = create_app(settings)
     conn = open_db(path, apply_schema=False)
-    token = create_session(conn, Principal(role=Role.CEO), ttl_minutes=5)
+    token = create_session(
+        conn,
+        Principal(role=Role.CEO),
+        email_digest=email_hash(SESSION_SECRET, "ceo@example.com"),
+        ttl_minutes=5,
+    )
     conn.close()
     with TestClient(app, base_url=BASE, cookies={COOKIE_NAME: token}) as client:
         body = post_ask(client).json()
@@ -970,13 +1019,14 @@ def idp_login(
     params: dict[str, str],
     *,
     email: str = "ceo@example.com",
-    password: str = DEMO_PASSWORD,
+    password: str | None = None,
 ) -> httpx2.Response:
     """What a browser does at the IdP: GET the login page, then POST the form."""
     page = idp_client.get("/authorize", params=params)
     assert page.status_code == 200
     form = _hidden_fields(page.text)
-    return idp_client.post("/authorize", data={**form, "email": email, "password": password})
+    chosen = password if password is not None else PASSWORDS.get(email, "x")
+    return idp_client.post("/authorize", data={**form, "email": email, "password": chosen})
 
 
 def code_from(response: httpx2.Response) -> str:
@@ -1000,7 +1050,7 @@ def exchange(idp_client: TestClient, code: str, verifier: str, **overrides: str)
 def browser_login(
     stack: Stack,
     email: str,
-    password: str = DEMO_PASSWORD,
+    password: str | None = None,
     *,
     tamper: Callable[[dict[str, str]], dict[str, str]] | None = None,
     callback_tamper: Callable[[dict[str, str]], dict[str, str]] | None = None,
@@ -1047,7 +1097,8 @@ def test_s8_every_boot_has_a_new_signing_key(make_stack: StackFactory) -> None:
     [
         ("ceo@example.com", "ceo", None),
         ("coach@example.com", "coach", None),
-        ("member@example.com", "team_member", "Courier"),
+        ("member1@example.com", "team_member", "Courier"),
+        ("member2@example.com", "team_member", "Tom Reed"),
     ],
 )
 def test_s8_happy_path_for_each_demo_user(
@@ -1117,41 +1168,105 @@ def test_s8_login_rotates_the_session(stack: Stack) -> None:
     assert stack.client.get("/api/me").status_code == 200
 
 
-def test_s8_team_member_without_a_configured_person_gets_no_session(
-    make_stack: StackFactory,
+def _roles_file(tmp_path: Path, body: str) -> Path:
+    path = tmp_path / "custom_roles.yaml"
+    path.write_text("roles:\n" + body, encoding="utf-8")
+    return path
+
+
+def test_s8_team_member_whose_person_is_missing_gets_no_session(
+    make_stack: StackFactory, tmp_path: Path
 ) -> None:
-    """Fail closed (D-36): no fallback to a real employee."""
-    stack = make_stack(team_member_person_id=None)
-    response = browser_login(stack, "member@example.com")
+    """Fail closed (D-36): a person that is not in v_people_safe means no session."""
+    roles = _roles_file(
+        tmp_path,
+        "  ceo@example.com: ceo\n  member1@example.com: {role: team_member, person_id: P-000}\n",
+    )
+    stack = make_stack(role_map=roles)
+    response = browser_login(stack, "member1@example.com")
     assert response.status_code == 503
     assert response.json() == {"error": "team_member_unavailable"}
     assert "ft_session" not in response.headers.get("set-cookie", "")
     assert stack.client.get("/api/me").status_code == 401
-    assert stack.client.get("/api/me/responses").status_code == 401
     conn = stack.conn()
     assert conn.execute("SELECT COUNT(*) FROM sessions").fetchone()[0] == 0
     conn.close()
 
 
-def test_s8_configured_team_member_person_works(stack: Stack) -> None:
-    browser_login(stack, "member@example.com")
-    scores = [r["score"] for r in stack.client.get("/api/me/responses").json()]
-    assert scores == [2, 3]  # P-903, the configured person
+@pytest.mark.parametrize(
+    "body",
+    [
+        "  m1@example.com: team_member\n",  # no person id
+        "  m1@example.com: {role: team_member}\n",
+        "  m1@example.com: {role: team_member, person_id: ''}\n",
+        "  a@example.com: {role: team_member, person_id: P-903}\n"
+        "  b@example.com: {role: team_member, person_id: P-903}\n",  # same person twice
+        "  c@example.com: {role: ceo, person_id: P-903}\n",  # only members carry a person
+        "  c@example.com: ceo\n  C@example.com: coach\n",  # same e-mail twice
+        "  c@example.com: {role: ceo, extra: 1}\n",
+    ],
+)
+def test_s8_a_bad_role_file_stops_start_up(
+    make_stack: StackFactory, tmp_path: Path, body: str
+) -> None:
+    roles = _roles_file(tmp_path, body)
+    with pytest.raises(RoleMapError):
+        make_stack(role_map=roles)
 
 
-def test_s8_team_member_person_can_be_pinned_by_environment(make_stack: StackFactory) -> None:
-    stack = make_stack(team_member_person_id="P-904")
-    browser_login(stack, "member@example.com")
-    assert stack.client.get("/api/me").json()["display_label"] == "Tom Reed"
+def test_s8_the_committed_role_file_is_valid_and_uses_only_synthetic_pack_ids() -> None:
+    mapping = load_role_map(ROLES_FILE)
+    people = (PROJECT_ROOT / "tests" / "packs" / "messy" / "people.csv").read_text("utf-8-sig")
+    known = {line.split(",")[0] for line in people.splitlines()[1:]}
+    persons = [e.person_id for e in mapping.values() if e.person_id]
+    assert len(persons) >= 2 and set(persons) <= known
+    assert {e.role for e in mapping.values()} == {Role.CEO, Role.COACH, Role.TEAM_MEMBER}
 
 
-def test_s8_team_member_login_fails_closed_for_an_unknown_person(make_stack: StackFactory) -> None:
-    stack = make_stack(team_member_person_id="P-000")
-    response = browser_login(stack, "member@example.com")
-    assert response.status_code == 503
-    assert response.json() == {"error": "team_member_unavailable"}
-    assert "ft_session" not in response.headers.get("set-cookie", "")
-    assert stack.client.get("/api/me").status_code == 401
+def test_two_members_signed_in_at_once_each_see_only_their_own_answers(stack: Stack) -> None:
+    other = TestClient(stack.app, base_url=BASE, follow_redirects=False)
+    stack2 = Stack(
+        stack.app, stack.idp, stack.settings, stack.db_path, stack.engine, other,
+        TestClient(stack.idp, base_url=ISSUER, follow_redirects=False),
+    )  # fmt: skip
+    browser_login(stack, "member1@example.com")
+    browser_login(stack2, "member2@example.com")
+    first = stack.client.get("/api/me/responses").json()
+    second = stack2.client.get("/api/me/responses").json()
+    assert [r["score"] for r in first] == [2, 3]  # P-903
+    assert [r["score"] for r in second] == [3, 2]  # P-904
+    assert first != second
+    assert stack.client.get("/api/me").json()["display_label"] == "Courier"
+    assert stack2.client.get("/api/me").json()["display_label"] == "Tom Reed"
+    conn = stack.conn()
+    people = {
+        r["person_id"]
+        for r in conn.execute("SELECT person_id FROM sessions WHERE person_id IS NOT NULL")
+    }
+    conn.close()
+    assert people == {"P-903", "P-904"}
+
+
+def test_a_member_cannot_reach_another_members_answers_by_any_route(stack: Stack) -> None:
+    member1 = stack.as_role(Role.TEAM_MEMBER, "P-903")
+    own_texts = [r["answer_text"] for r in member1.get("/api/me/responses").json()]
+    p904_answer = "We revisit the same decision every Monday."
+    assert p904_answer not in json.dumps(own_texts)
+    attempts = [
+        ("GET", "/api/me/responses?person_id=P-904"),
+        ("GET", "/api/me/responses?email=member2@example.com"),
+        ("GET", "/api/findings"),
+        ("GET", f"/api/spans/{SPAN_ANSWER_UNCITED}/source"),  # P-904's answer span
+        ("GET", f"/api/spans/{SPAN_ANSWER_MEMBER}/source"),
+        ("GET", "/api/runs/latest"),
+        ("GET", "/api/quarantine"),
+    ]
+    for method, path in attempts:
+        response = member1.request(method, path, headers={"X-Person-Id": "P-904"})
+        assert p904_answer not in response.text, path
+        if not path.startswith("/api/me"):
+            assert response.status_code == 403, path
+    assert post_ask(member1).status_code == 403
 
 
 def test_s8_logout_after_login_ends_the_session(stack: Stack) -> None:
@@ -1219,12 +1334,178 @@ def test_s8_lockout_backs_off_and_then_expires(make_stack: StackFactory) -> None
     assert idp_login(stack.idp_client, params).status_code == 303
 
 
-def test_s8_global_failure_ceiling(stack: Stack) -> None:
+def _other_client(stack: Stack, address: str) -> TestClient:
+    return TestClient(stack.idp, base_url=ISSUER, client=(address, 4000), follow_redirects=False)
+
+
+def test_s8_a_flood_from_one_client_cannot_lock_anyone_else_out(stack: Stack) -> None:
+    """The lockout DoS: wrong guesses for the CEO from one address must not stop the CEO."""
+    attacker = _other_client(stack, "203.0.113.7")
     params = _authz_params(_pkce()[1])
-    for i in range(300):
-        idp_login(stack.idp_client, params, email=f"nobody{i}@example.com", password="bad")
-    assert idp_login(stack.idp_client, params, email="nobody-new@example.com").status_code == 429
-    assert idp_login(stack.idp_client, params).status_code == 429  # the ceiling covers everyone
+    statuses = [
+        idp_login(attacker, params, email="ceo@example.com", password="guess").status_code
+        for _ in range(8)
+    ]
+    assert statuses == [401] * 5 + [429] * 3  # the flooding client is throttled
+    assert idp_login(attacker, params, email="ceo@example.com").status_code == 429
+    victim = _other_client(stack, "198.51.100.20")
+    assert idp_login(victim, params, email="ceo@example.com").status_code == 303  # unaffected
+    # the flood does not even lock the account for the SAME address's other accounts' guesses
+    assert idp_login(attacker, params, email="coach@example.com").status_code == 303
+
+
+def test_s8_the_per_client_ceiling_covers_many_accounts_but_only_that_client(
+    stack: Stack,
+) -> None:
+    attacker = _other_client(stack, "203.0.113.9")
+    params = _authz_params(_pkce()[1])
+    for i in range(30):
+        idp_login(attacker, params, email=f"nobody{i}@example.com", password="bad")
+    assert idp_login(attacker, params, email="coach@example.com").status_code == 429
+    assert idp_login(stack.idp_client, params, email="coach@example.com").status_code == 303
+
+
+def test_s8_x_forwarded_for_is_ignored_unless_configured(stack: Stack) -> None:
+    attacker = _other_client(stack, "203.0.113.11")
+    params = _authz_params(_pkce()[1])
+    for i in range(6):  # a spoofed header must not give a fresh budget per request
+        idp_login_headers(attacker, params, {"X-Forwarded-For": f"10.0.0.{i}"})
+    assert idp_login(attacker, params, email="ceo@example.com").status_code == 429
+
+
+def idp_login_headers(client: TestClient, params: dict[str, str], headers: dict[str, str]) -> None:
+    page = client.get("/authorize", params=params, headers=headers)
+    form = _hidden_fields(page.text)
+    client.post(
+        "/authorize",
+        data={**form, "email": "ceo@example.com", "password": "bad"},
+        headers=headers,
+    )
+
+
+def test_s8_a_trusted_proxy_header_separates_clients_when_configured(
+    make_stack: StackFactory,
+) -> None:
+    probe = make_stack()
+    idp = create_idp(probe.settings, demo_passwords=PASSWORDS, trust_forwarded_for=True)
+    proxy = TestClient(idp, base_url=ISSUER, client=("127.0.0.1", 1), follow_redirects=False)
+    params = _authz_params(_pkce()[1])
+    for _ in range(5):
+        idp_login_headers(proxy, params, {"X-Forwarded-For": "203.0.113.50"})
+    locked = proxy.get("/authorize", params=params, headers={"X-Forwarded-For": "203.0.113.50"})
+    form = _hidden_fields(locked.text)
+    attacker = proxy.post(
+        "/authorize",
+        data={**form, "email": "ceo@example.com", "password": PASSWORDS["ceo@example.com"]},
+        headers={"X-Forwarded-For": "203.0.113.50"},
+    )
+    assert attacker.status_code == 429
+    other = idp_login_via(proxy, params, "203.0.113.51")
+    assert other == 303  # same proxy address, different real client
+
+
+def idp_login_via(client: TestClient, params: dict[str, str], forwarded: str) -> int:
+    headers = {"X-Forwarded-For": forwarded}
+    page = client.get("/authorize", params=params, headers=headers)
+    form = _hidden_fields(page.text)
+    data = {**form, "email": "ceo@example.com", "password": PASSWORDS["ceo@example.com"]}
+    return client.post("/authorize", data=data, headers=headers).status_code
+
+
+def test_the_apps_login_endpoints_are_rate_limited_per_client(stack: Stack) -> None:
+    flooder = TestClient(
+        stack.app, base_url=BASE, client=("203.0.113.30", 1), follow_redirects=False
+    )
+    codes = [flooder.get("/auth/login").status_code for _ in range(32)]
+    assert codes[:30] == [302] * 30 and codes[30:] == [429, 429]
+    assert flooder.get("/auth/callback?code=x&state=y").status_code == 429
+    assert flooder.get("/auth/login").json() == {"error": "rate_limited"}
+    victim = TestClient(
+        stack.app, base_url=BASE, client=("198.51.100.5", 1), follow_redirects=False
+    )
+    assert victim.get("/auth/login").status_code == 302  # another client is not affected
+    spoof = TestClient(stack.app, base_url=BASE, client=("203.0.113.30", 1), follow_redirects=False)
+    assert spoof.get("/auth/login", headers={"X-Forwarded-For": "1.2.3.4"}).status_code == 429
+
+
+def test_role_file_changes_apply_without_a_restart(
+    make_stack: StackFactory, tmp_path: Path
+) -> None:
+    roles = _roles_file(tmp_path, "  ceo@example.com: ceo\n  coach@example.com: coach\n")
+    stack = make_stack(role_map=roles)
+    assert browser_login(stack, "coach@example.com").status_code == 303
+    roles.write_text("roles:\n  ceo@example.com: ceo\n", encoding="utf-8")
+    os.utime(roles, (time.time() + 5, time.time() + 5))
+    denied = browser_login(stack, "coach@example.com")
+    assert denied.status_code == 403
+    roles.write_text(
+        "roles:\n  ceo@example.com: ceo\n  coach@example.com: ceo\n  x:\n", encoding="utf-8"
+    )
+    os.utime(roles, (time.time() + 10, time.time() + 10))  # malformed: the last good map stays
+    assert browser_login(stack, "ceo@example.com").status_code == 303
+    assert browser_login(stack, "coach@example.com").status_code == 403
+
+
+def test_a_timed_out_ask_keeps_its_slot_until_the_thread_really_finishes(
+    make_stack: StackFactory,
+) -> None:
+    release = threading.Event()
+    started = threading.Event()
+
+    def blocked(request: AskRequest, request_id: str) -> AskAnswer:
+        started.set()
+        release.wait(10)
+        return StubAskEngine().answer(
+            sqlite3.connect(":memory:"), request, Principal(role=Role.CEO), request_id=request_id
+        )
+
+    stack = make_stack(respond=blocked)
+    stack.app.state.engine_timeout = 0.2
+    body = post_ask(stack.as_role(Role.CEO)).json()
+    assert started.is_set() and body["status"] == "error"  # timed out ...
+    assert stack.app.state.engine_slots.in_use == 1  # ... but the thread still holds its slot
+    release.set()
+    for _ in range(100):
+        if stack.app.state.engine_slots.in_use == 0:
+            break
+        time.sleep(0.05)
+    assert stack.app.state.engine_slots.in_use == 0  # freed by the thread, in finally
+
+
+def test_the_fifth_concurrent_ask_gets_503_busy(make_stack: StackFactory) -> None:
+    release = threading.Event()
+    running = threading.Semaphore(0)
+
+    def blocked(request: AskRequest, request_id: str) -> AskAnswer:
+        running.release()
+        release.wait(10)
+        return StubAskEngine().answer(
+            sqlite3.connect(":memory:"), request, Principal(role=Role.CEO), request_id=request_id
+        )
+
+    stack = make_stack(respond=blocked)
+    stack.app.state.engine_timeout = 30
+    results: list[int] = []
+
+    def fire(client: TestClient) -> None:
+        results.append(post_ask(client).status_code)
+
+    clients = [stack.as_role(Role.CEO) for _ in range(4)]  # sessions made before the threads run
+    fifth_client = stack.as_role(Role.COACH)
+    threads = [threading.Thread(target=fire, args=(c,)) for c in clients]
+    for t in threads:
+        t.start()
+    for _ in range(4):
+        assert running.acquire(timeout=10)  # four engines are really running
+    fifth = post_ask(fifth_client)
+    assert fifth.status_code == 503 and fifth.json() == {"error": "busy"}
+    assert fifth.headers["retry-after"]
+    release.set()
+    for t in threads:
+        t.join(15)
+    assert sorted(results) == [200] * 4
+    assert stack.app.state.engine_slots.in_use == 0
+    assert post_ask(stack.as_role(Role.CEO)).status_code == 200  # capacity is back
 
 
 def test_s8_replayed_code_is_refused(stack: Stack) -> None:
@@ -1282,7 +1563,7 @@ def test_s8_wrong_redirect_uri_is_refused_without_redirecting(stack: Stack) -> N
             data={
                 **_authz_params(challenge, redirect_uri=bad),
                 "email": "ceo@example.com",
-                "password": DEMO_PASSWORD,
+                "password": PASSWORDS["ceo@example.com"],
                 "csrf": "x",
             },
         )
@@ -1329,7 +1610,7 @@ def test_s8_authorize_page_escapes_input_and_sets_a_strict_csp(stack: Stack) -> 
     csp = page.headers["content-security-policy"]
     assert "default-src 'none'" in csp and "frame-ancestors 'none'" in csp
     assert "script-src" not in csp and "'unsafe-inline'" not in csp
-    for email in ("ceo@example.com", "coach@example.com", "member@example.com"):
+    for email in EMAILS:
         assert email in page.text
     assert page.headers["cache-control"] == "no-store"
     assert [c.split("=")[0] for c in page.headers.get_list("set-cookie")] == ["ft_idp_csrf"]
@@ -1340,7 +1621,7 @@ def test_s8_login_form_needs_its_csrf_token(stack: Stack) -> None:
     params = _authz_params(challenge)
     page = stack.idp_client.get("/authorize", params=params)
     form = _hidden_fields(page.text)
-    base = {**form, "email": "ceo@example.com", "password": DEMO_PASSWORD}
+    base = {**form, "email": "ceo@example.com", "password": PASSWORDS["ceo@example.com"]}
     assert stack.idp_client.post("/authorize", data={**base, "csrf": "forged"}).status_code == 400
     stack.idp_client.cookies.clear()
     assert stack.idp_client.post("/authorize", data=base).status_code == 400  # no cookie at all
@@ -1385,21 +1666,21 @@ def test_s8_code_expires_after_60_seconds(make_stack: StackFactory) -> None:
 def test_s8_id_token_claims_and_userinfo(stack: Stack) -> None:
     verifier, challenge = _pkce()
     params = _authz_params(challenge)
-    code = code_from(idp_login(stack.idp_client, params, email="member@example.com"))
+    code = code_from(idp_login(stack.idp_client, params, email="member1@example.com"))
     tokens = exchange(stack.idp_client, code, verifier).json()
     keys = KeySet.import_key_set(stack.idp_client.get("/jwks").json())
     decoded = jwt.decode(tokens["id_token"], keys, algorithms=["RS256"])
     claims = decoded.claims
     assert claims["iss"] == ISSUER and claims["aud"] == "fasttrack"
-    assert claims["nonce"] == params["nonce"] and claims["email"] == "member@example.com"
-    assert claims["email_verified"] is True and claims["name"] == "Demo Team Member"
+    assert claims["nonce"] == params["nonce"] and claims["email"] == "member1@example.com"
+    assert claims["email_verified"] is True and claims["name"] == "Demo Member One"
     assert claims["exp"] - claims["iat"] == 300
     left_half = hashlib.sha256(tokens["access_token"].encode()).digest()[:16]
     assert claims["at_hash"] == base64.urlsafe_b64encode(left_half).rstrip(b"=").decode()
     info = stack.idp_client.get(
         "/userinfo", headers={"Authorization": f"Bearer {tokens['access_token']}"}
     )
-    assert info.json()["email"] == "member@example.com"
+    assert info.json()["email"] == "member1@example.com"
     assert stack.idp_client.get("/userinfo").status_code == 401
     bad = stack.idp_client.get("/userinfo", headers={"Authorization": "Bearer nope"})
     assert bad.status_code == 401
@@ -1498,21 +1779,79 @@ def test_s8_idp_refuses_to_start_without_a_client_secret(monkeypatch: pytest.Mon
     assert idp_main([]) == 2
 
 
-def test_s8_demo_password_is_generated_per_boot_when_unset(
+def test_s8_every_account_has_its_own_password_per_boot(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    from src.idp import resolve_demo_password
+    from src.idp import resolve_demo_passwords
 
     monkeypatch.setenv("FT_OIDC_CLIENT_SECRET", CLIENT_SECRET)
-    monkeypatch.delenv("FT_IDP_DEMO_PASSWORD", raising=False)
+    for name in ("CEO", "COACH", "MEMBER1", "MEMBER2"):
+        monkeypatch.delenv(f"FT_IDP_PASSWORD_{name}", raising=False)
     settings = Settings(_env_file=None)
-    first, generated = resolve_demo_password(settings)
-    second, _ = resolve_demo_password(settings)
-    assert generated and first != second and len(first) >= 12
-    monkeypatch.setenv("FT_IDP_DEMO_PASSWORD", DEMO_PASSWORD)
-    pinned, generated = resolve_demo_password(Settings(_env_file=None))
-    assert (pinned, generated) == (DEMO_PASSWORD, False)
+    first, generated = resolve_demo_passwords(settings)
+    second, _ = resolve_demo_passwords(settings)
+    assert generated == set(EMAILS) and set(first) == set(EMAILS)
+    assert len(set(first.values())) == len(EMAILS)  # all different
+    assert not set(first.values()) & set(second.values())  # and new at every boot
+    assert all(len(p) >= 12 for p in first.values())
     assert capsys.readouterr().out == ""  # nothing printed by the library code
+
+
+def test_s8_pinning_one_accounts_password_does_not_pin_the_others(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from src.idp import resolve_demo_passwords
+
+    monkeypatch.setenv("FT_OIDC_CLIENT_SECRET", CLIENT_SECRET)
+    monkeypatch.setenv("FT_IDP_PASSWORD_COACH", "test-only-pinned-coach")
+    for name in ("CEO", "MEMBER1", "MEMBER2"):
+        monkeypatch.delenv(f"FT_IDP_PASSWORD_{name}", raising=False)
+    passwords, generated = resolve_demo_passwords(Settings(_env_file=None))
+    again, _ = resolve_demo_passwords(Settings(_env_file=None))
+    assert passwords["coach@example.com"] == "test-only-pinned-coach"
+    assert generated == set(EMAILS) - {"coach@example.com"}
+    others = [e for e in EMAILS if e != "coach@example.com"]
+    assert len({passwords[e] for e in others}) == 3
+    assert "test-only-pinned-coach" not in {passwords[e] for e in others}
+    assert not {passwords[e] for e in others} & {again[e] for e in others}  # still per boot
+
+
+def test_s8_one_accounts_password_does_not_open_another_account(stack: Stack) -> None:
+    params = _authz_params(_pkce()[1])
+    member_pw = PASSWORDS["member1@example.com"]
+    assert (
+        idp_login(stack.idp_client, params, email="ceo@example.com", password=member_pw).status_code
+        == 401
+    )
+    assert idp_login(stack.idp_client, params, email="member1@example.com").status_code == 303
+    ceo_pw = PASSWORDS["ceo@example.com"]
+    assert (
+        idp_login(stack.idp_client, params, email="coach@example.com", password=ceo_pw).status_code
+        == 401
+    )
+
+
+def test_s8_the_banner_prints_each_password_once_and_logs_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    import src.idp.__main__ as entry
+
+    monkeypatch.setenv("FT_OIDC_CLIENT_SECRET", CLIENT_SECRET)
+    for name in ("CEO", "COACH", "MEMBER1", "MEMBER2"):
+        monkeypatch.delenv(f"FT_IDP_PASSWORD_{name}", raising=False)
+    monkeypatch.setenv("FT_IDP_PASSWORD_COACH", "test-only-pinned-coach")
+    shown: dict[str, Any] = {}
+    monkeypatch.setattr("uvicorn.run", lambda app, **kw: shown.update(kw))
+    caplog.set_level(logging.DEBUG)
+    assert entry.main([]) == 0
+    out = capsys.readouterr().out
+    for email in EMAILS:
+        assert out.count(email) == 1
+    assert len(re.findall(r"\s[A-Za-z0-9_-]{16}\s", out + " ")) == len(EMAILS) - 1
+    assert "test-only-pinned-coach" not in out  # a pinned password is never echoed
+    assert caplog.records == [] and shown["access_log"] is False
 
 
 def test_s8_the_idp_logs_nothing(stack: Stack, caplog: pytest.LogCaptureFixture) -> None:
@@ -1721,9 +2060,7 @@ def test_ask_engine_timeout_returns_an_error_answer_without_touching_the_request
     assert seen == []
 
 
-def test_served_spans_are_evicted_on_logout_and_never_refuse_new_sessions(
-    make_stack: StackFactory,
-) -> None:
+def _ask_serving_span(stack_factory: StackFactory) -> tuple[Stack, str]:
     holder: dict[str, QuoteOut] = {}
 
     def respond(request: AskRequest, request_id: str) -> AskAnswer:
@@ -1738,26 +2075,86 @@ def test_served_spans_are_evicted_on_logout_and_never_refuse_new_sessions(
             cached=False,
         )
 
-    stack = make_stack(respond=respond)
+    stack = stack_factory(respond=respond)
     holder["q"] = _quote_for(
         stack, SPAN_ANSWER_UNCITED, "We revisit the same decision every Monday."
     )
-    url = f"/api/spans/{SPAN_ANSWER_UNCITED}/source"
+    return stack, f"/api/spans/{SPAN_ANSWER_UNCITED}/source"
+
+
+def _served_rows(stack: Stack) -> int:
+    conn = stack.conn()
+    try:
+        return int(conn.execute("SELECT COUNT(*) FROM session_spans").fetchone()[0])
+    finally:
+        conn.close()
+
+
+def test_served_spans_live_in_the_database_and_go_with_the_session(
+    make_stack: StackFactory,
+) -> None:
+    stack, url = _ask_serving_span(make_stack)
     ceo = stack.as_role(Role.CEO)
+    assert ceo.get(url).status_code == 404  # not served yet
     post_ask(ceo)
-    assert ceo.get(url).status_code == 200 and len(stack.app.state.served_spans) == 1
+    assert _served_rows(stack) == 1 and ceo.get(url).status_code == 200
+    # another session (same user, or another role) cannot open it
+    assert stack.as_role(Role.CEO).get(url).status_code == 404
+    assert stack.as_role(Role.COACH).get(url).status_code == 404
     assert ceo.post("/auth/logout", headers=CSRF).status_code == 200
-    assert stack.app.state.served_spans == {}
+    assert _served_rows(stack) == 0  # logout clears it (cascade)
     for _ in range(3):  # many sessions: none is refused
         client = stack.as_role(Role.COACH)
         post_ask(client)
         assert client.get(url).status_code == 200
-    assert len(stack.app.state.served_spans) == 3
-    stack.app.state.served_spans = {k: (0.0, v[1]) for k, v in stack.app.state.served_spans.items()}
-    client = stack.as_role(Role.COACH)
-    assert client.get(url).status_code == 404  # expired entries do not count
-    post_ask(client)
-    assert len(stack.app.state.served_spans) == 1  # and are evicted on the next write
+    assert _served_rows(stack) == 3
+
+
+def test_served_spans_work_across_app_instances_on_the_same_database(
+    make_stack: StackFactory,
+) -> None:
+    """Several workers: the instance that serves the drawer is not the one that ran Ask."""
+    stack, url = _ask_serving_span(make_stack)
+    ceo = stack.as_role(Role.CEO)
+    post_ask(ceo)
+    worker2 = create_app(stack.settings, ask_engine=stack.engine)
+    other = TestClient(worker2, base_url=BASE, cookies=ceo.cookies, follow_redirects=False)
+    assert other.get(url).status_code == 200
+
+
+def test_served_spans_are_capped_at_2000_per_session(make_stack: StackFactory) -> None:
+    stack, url = _ask_serving_span(make_stack)
+    ceo = stack.as_role(Role.CEO)
+    post_ask(ceo)
+    key = hash_token(ceo.cookies[COOKIE_NAME])
+    conn = stack.conn()
+    conn.execute("PRAGMA foreign_keys = OFF")  # test-only: fake span ids to fill the quota
+    with conn:
+        conn.execute("DELETE FROM session_spans")
+        for i in range(2100):
+            conn.execute(
+                "INSERT INTO session_spans (session_hash, span_id) VALUES (?, ?)",
+                (key, f"S-fake-{i:05d}"),
+            )
+    count = conn.execute(
+        "SELECT COUNT(*) FROM session_spans WHERE session_hash = ?", (key,)
+    ).fetchone()[0]
+    conn.close()
+    assert count == 2000  # the trigger ignores rows past the cap
+    assert ceo.get(url).status_code == 404  # and the real span is not among them
+
+
+def test_erasing_a_span_removes_its_served_row(make_stack: StackFactory) -> None:
+    stack, url = _ask_serving_span(make_stack)
+    ceo = stack.as_role(Role.CEO)
+    post_ask(ceo)
+    assert _served_rows(stack) == 1
+    conn = stack.conn()
+    with conn:
+        conn.execute("DELETE FROM spans WHERE span_id = ?", (SPAN_ANSWER_UNCITED,))
+    conn.close()
+    assert _served_rows(stack) == 0
+    assert ceo.get(url).status_code == 404
 
 
 def test_drawer_labels_and_my_question_text_are_phone_redacted(stack: Stack) -> None:
@@ -1996,3 +2393,160 @@ def test_r3_ask_runs_end_to_end_through_the_real_engine(
     # the survey answer it returned opens in the drawer for THIS session only (D-67)
     assert client.get(f"/api/spans/{citation['span_id']}/source").status_code == 200
     assert transport.requests, "the fake model was used"
+
+
+# --------------------------------------------------------------------------- round 4: sessions
+
+
+def _set_session_column(stack: Stack, column: str, value: str) -> None:
+    conn = stack.conn()
+    with conn:
+        conn.execute(f"UPDATE sessions SET {column} = ?", (value,))  # noqa: S608 - fixed names
+    conn.close()
+
+
+def _live_sessions(stack: Stack) -> int:
+    conn = stack.conn()
+    try:
+        return int(conn.execute("SELECT COUNT(*) FROM sessions").fetchone()[0])
+    finally:
+        conn.close()
+
+
+def test_a_role_change_ends_a_live_session(make_stack: StackFactory, tmp_path: Path) -> None:
+    roles = _roles_file(tmp_path, "  ceo@example.com: ceo\n  coach@example.com: coach\n")
+    stack = make_stack(role_map=roles)
+    coach = stack.as_role(Role.COACH)
+    assert coach.get("/api/findings").status_code == 200
+    roles.write_text("roles:\n  ceo@example.com: ceo\n  coach@example.com: ceo\n", "utf-8")
+    os.utime(roles, (time.time() + 5, time.time() + 5))
+    assert coach.get("/api/findings").status_code == 401  # role no longer matches
+    assert _live_sessions(stack) == 0  # deleted, not just refused
+
+
+def test_removing_a_user_ends_a_live_session(make_stack: StackFactory, tmp_path: Path) -> None:
+    roles = _roles_file(tmp_path, "  ceo@example.com: ceo\n  coach@example.com: coach\n")
+    stack = make_stack(role_map=roles)
+    coach = stack.as_role(Role.COACH)
+    ceo = stack.as_role(Role.CEO)
+    roles.write_text("roles:\n  ceo@example.com: ceo\n", encoding="utf-8")
+    os.utime(roles, (time.time() + 5, time.time() + 5))
+    assert coach.get("/api/me").status_code == 401
+    assert ceo.get("/api/me").status_code == 200  # the others are untouched
+    assert _live_sessions(stack) == 1
+
+
+def test_a_changed_person_ends_a_members_session(make_stack: StackFactory, tmp_path: Path) -> None:
+    roles = _roles_file(
+        tmp_path,
+        "  ceo@example.com: ceo\n  member1@example.com: {role: team_member, person_id: P-903}\n",
+    )
+    stack = make_stack(role_map=roles)
+    member = stack.as_role(Role.TEAM_MEMBER, "P-903")
+    assert member.get("/api/me/responses").status_code == 200
+    roles.write_text(
+        "roles:\n  ceo@example.com: ceo\n"
+        "  member1@example.com: {role: team_member, person_id: P-904}\n",
+        encoding="utf-8",
+    )
+    os.utime(roles, (time.time() + 5, time.time() + 5))
+    assert member.get("/api/me/responses").status_code == 401  # never silently becomes P-904
+
+
+def test_an_idle_session_expires_and_activity_keeps_it_alive(stack: Stack) -> None:
+    client = stack.as_role(Role.CEO)
+    old = (datetime.now(UTC) - timedelta(minutes=31)).strftime("%Y-%m-%dT%H:%M:%S.000Z")
+    _set_session_column(stack, "last_seen_at", old)
+    assert client.get("/api/me").status_code == 401  # idle for 31 minutes
+    assert _live_sessions(stack) == 0
+    alive = stack.as_role(Role.CEO)
+    near = (datetime.now(UTC) - timedelta(minutes=29)).strftime("%Y-%m-%dT%H:%M:%S.000Z")
+    _set_session_column(stack, "last_seen_at", near)
+    assert alive.get("/api/me").status_code == 200  # 29 minutes: still alive ...
+    conn = stack.conn()
+    seen = conn.execute("SELECT last_seen_at FROM sessions").fetchone()[0]
+    conn.close()
+    assert seen > near  # ... and the request refreshed it
+    assert alive.get("/api/me").status_code == 200
+
+
+def test_last_seen_is_not_rewritten_on_every_request(stack: Stack) -> None:
+    client = stack.as_role(Role.CEO)
+    client.get("/api/me")
+    conn = stack.conn()
+    first = conn.execute("SELECT last_seen_at FROM sessions").fetchone()[0]
+    conn.close()
+    for _ in range(5):
+        client.get("/api/me")
+    conn = stack.conn()
+    assert conn.execute("SELECT last_seen_at FROM sessions").fetchone()[0] == first
+    conn.close()
+
+
+def test_the_absolute_expiry_still_applies_to_an_active_session(stack: Stack) -> None:
+    client = stack.as_role(Role.CEO)
+    assert client.get("/api/me").status_code == 200
+    _set_session_column(stack, "expires_at", "2000-01-01T00:00:00.000Z")
+    assert client.get("/api/me").status_code == 401  # recent activity does not extend it
+
+
+def test_the_idle_limit_follows_the_setting(make_stack: StackFactory) -> None:
+    stack = make_stack(session_idle_minutes=5)
+    client = stack.as_role(Role.CEO)
+    old = (datetime.now(UTC) - timedelta(minutes=6)).strftime("%Y-%m-%dT%H:%M:%S.000Z")
+    _set_session_column(stack, "last_seen_at", old)
+    assert client.get("/api/me").status_code == 401
+
+
+# --------------------------------------------------------------------------- round 4: Ask
+
+
+def test_the_ask_limit_belongs_to_the_user_not_the_session(stack: Stack) -> None:
+    first = stack.as_role(Role.COACH, email="coach@example.com")
+    for _ in range(10):
+        assert post_ask(first).status_code == 200
+    assert post_ask(first).status_code == 429
+    again = stack.as_role(Role.COACH, email="coach@example.com")  # re-login: a new session
+    assert post_ask(again).status_code == 429  # same user: the budget is not reset
+
+
+def test_two_users_of_the_same_role_have_their_own_ask_limit(
+    make_stack: StackFactory, tmp_path: Path
+) -> None:
+    roles = _roles_file(
+        tmp_path,
+        "  coach@example.com: coach\n  coach2@example.com: coach\n  ceo@example.com: ceo\n",
+    )
+    stack = make_stack(role_map=roles)
+    one = stack.as_role(Role.COACH, email="coach@example.com")
+    two = stack.as_role(Role.COACH, email="coach2@example.com")
+    for _ in range(10):
+        assert post_ask(one).status_code == 200
+    assert post_ask(one).status_code == 429
+    for _ in range(10):
+        assert post_ask(two).status_code == 200  # a second coach has a full budget of its own
+    assert post_ask(two).status_code == 429
+
+
+def test_a_timed_out_ask_sets_the_cancel_event(make_stack: StackFactory) -> None:
+    release = threading.Event()
+
+    def slow(request: AskRequest, request_id: str) -> AskAnswer:
+        release.wait(10)
+        return StubAskEngine().answer(
+            sqlite3.connect(":memory:"), request, Principal(role=Role.CEO), request_id=request_id
+        )
+
+    stack = make_stack(respond=slow)
+    stack.app.state.engine_timeout = 0.2
+    body = post_ask(stack.as_role(Role.CEO)).json()
+    assert body["status"] == "error"
+    (cancel,) = stack.engine.cancels
+    assert cancel is not None and cancel.is_set()  # the engine is told to stop spending
+    release.set()
+
+
+def test_a_request_that_finishes_in_time_does_not_cancel(stack: Stack) -> None:
+    post_ask(stack.as_role(Role.CEO))
+    (cancel,) = stack.engine.cancels
+    assert cancel is not None and not cancel.is_set()

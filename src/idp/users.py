@@ -20,7 +20,8 @@ class DemoUser:
 DEMO_USERS: tuple[DemoUser, ...] = (
     DemoUser("ceo@example.com", "demo-ceo", "Demo CEO", "CEO"),
     DemoUser("coach@example.com", "demo-coach", "Demo Coach", "Leadership coach"),
-    DemoUser("member@example.com", "demo-member", "Demo Team Member", "Team member"),
+    DemoUser("member1@example.com", "demo-member-1", "Demo Member One", "Team member"),
+    DemoUser("member2@example.com", "demo-member-2", "Demo Member Two", "Team member"),
 )
 
 USERS_BY_EMAIL: dict[str, DemoUser] = {u.email: u for u in DEMO_USERS}

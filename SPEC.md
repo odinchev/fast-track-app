@@ -15,7 +15,7 @@ Success is the unchecked carry rate (D-50). Hard bars: verbatim quotes, consent 
 - Anthropic SDK `anthropic>=2.20`: Haiku 5.5 and Sonnet 5.5 through `contracts.MODEL_ROUTES` (D-22). Credentials: `ANTHROPIC_API_KEY` from the environment or `.env`, loaded by `contracts.Settings.anthropic_api_key` (a `SecretStr`, D-53); CI injects the GitHub secret of the same name. Without a key the SDK falls back to an `ant auth login` profile. Keys never go into code, committed config, logs or shell output, and nothing reads `.env` except `Settings`.
 - **No Docker.** Real OIDC comes from a small local OpenID provider in `src/idp/` (FastAPI + joserfc, D-51), started by `run.sh` on `http://localhost:5556`. Everything runs on the host with `uv` (D-41).
 - React + Vite + TypeScript + Tailwind in `frontend/`. `npm run build` → `frontend/dist`, served by FastAPI at `/`.
-- **One command:** `./run.sh <path_to_data_pack> [--rebuild]` (Phase 3, orchestrator). It syncs the locked environment, builds the UI if needed, generates per-boot secrets, ingests (skipped when the DB already holds this pack unless `--rebuild`, D-29), derives, starts the IdP, serves on `http://localhost:8000`, and prints the three demo logins. It never reads `.env`.
+- **One command:** `./run.sh <path_to_data_pack> [--rebuild]` (Phase 3, orchestrator). It syncs the locked environment, builds the UI if needed, generates per-boot secrets, ingests (skipped when the DB already holds this pack unless `--rebuild`, D-29), derives, starts the IdP, serves on `http://localhost:8000`, and prints the four demo logins. It never reads `.env`.
 - CLIs (all print JSON summaries without customer text):
   - `uv run python -m src.pipeline ingest <pack> [--db P] [--rebuild]`: exit 0 and a `skipped` summary when the DB already holds a completed ingest of the same pack (same resolved path and file hashes); exit 2 when it holds a different pack and `--rebuild` is absent
   - `uv run python -m src.pipeline erase <person_id> [--db P] [--yes] [--no-rederive]`; exit codes 0 ok / 2 usage / 3 unknown person / 4 verification failed
@@ -97,8 +97,8 @@ JSON only. Errors are `{"error": "<code>"}` and never echo input. The models are
 | `GET /api/me` | all | `MeOut` |
 | `GET /api/me/responses` | team_member | `list[MyResponseOut]` (own person_id from the session only) |
 | `GET /api/findings` | ceo, coach | `list[FindingOut]`, published only, ordered by rank |
-| `GET /api/spans/{span_id}/source` | ceo, coach | `SourceDrawer` (D-34) |
-| `POST /api/ask` | ceo, coach | `AskAnswer`; 10/min/session (429), body `AskRequest` (422 on violation, no echo) |
+| `GET /api/spans/{span_id}/source` | ceo, coach | `SourceDrawer` (D-34); a survey span only if served as evidence (D-67, kept in `session_spans`, D-74) |
+| `POST /api/ask` | ceo, coach | `AskAnswer`; 10/min per user and role (429, D-78), 503 `busy` when every engine slot is taken, body `AskRequest` (422 on violation, no echo) |
 | `GET /api/runs/latest` | ceo, coach | `RunMetricsOut` |
 | `GET /api/quarantine` | ceo, coach | `list[QuarantineSummaryOut]` |
 
@@ -111,11 +111,12 @@ JSON only. Errors are `{"error": "<code>"}` and never echo input. The models are
 
 ## 9. Auth (auth-api-worker)
 - **Local OIDC provider** `src/idp/` (D-51), run as `python -m src.idp` on `FT_IDP_PORT` (5556), issuer `FT_OIDC_ISSUER` (`http://localhost:5556`). Endpoints: `/.well-known/openid-configuration`, `/jwks`, `/authorize` (GET login page, POST credentials), `/token`, `/userinfo`. Authorization-code flow only, PKCE S256 required, `state` and `nonce` echoed, codes single-use with a 60 s expiry, exact redirect-URI match (`FT_APP_BASE_URL` + `/auth/callback`), client authentication with `client_secret_post` or `client_secret_basic`.
-- **No hardcoded secrets (D-52):** an RSA-2048 signing key is generated in memory at every boot (new `kid`); the client secret is `FT_OIDC_CLIENT_SECRET` (run.sh generates one per boot when unset); the demo password is `FT_IDP_DEMO_PASSWORD`, or generated per boot and printed once to the terminal (never logged). Passwords are compared with `hmac.compare_digest`. Test-only values live in tests and `.env.example` comments.
-- Pre-seeded users: `ceo@example.com`, `coach@example.com`, `member@example.com` (claims `sub`, `email`, `email_verified`, `name` = "Demo CEO" etc.; never client names). The login page lists the three demo accounts (the prototype's role picker) plus a password field, and sets no cookies beyond a short CSRF token for its own form.
+- **No hardcoded secrets (D-52):** an RSA-2048 signing key is generated in memory at every boot (new `kid`); the client secret is `FT_OIDC_CLIENT_SECRET` (run.sh generates one per boot when unset); every demo account has its own password (D-75): `FT_IDP_PASSWORD_CEO` / `_COACH` / `_MEMBER1` / `_MEMBER2`, or generated per boot and printed once to the terminal (never logged). Passwords are compared with `hmac.compare_digest`. Test-only values live in tests and `.env.example` comments.
+- **Login throttling (D-76):** failed sign-ins are counted per (client address, account) with exponential backoff, plus a ceiling per client address; nothing locks an account for everyone, so a flood from one client cannot lock out the real user. `X-Forwarded-For` is ignored unless `FT_TRUST_FORWARDED_FOR` is set. The app's `/auth/login` and `/auth/callback` are rate-limited per client.
+- Pre-seeded users: `ceo@example.com`, `coach@example.com`, `member1@example.com`, `member2@example.com` (claims `sub`, `email`, `email_verified`, `name` = "Demo CEO" etc.; never client names). The login page lists the four demo accounts (the prototype's role picker) plus a password field, and sets no cookies beyond a short CSRF token for its own form.
 - App side: Authlib Starlette client against the discovery URL: authorization code + PKCE (S256), state and nonce verified, ID token validated (signature via JWKS, issuer, audience, expiry).
-- Role = `config/roles.yaml` email→role. An unknown email gets 403 and no session (D-31).
-- Session: random 32-byte cookie `ft_session` (HttpOnly, SameSite=Lax, Secure when https, Path=/). The DB stores only `sha256(cookie)` with role, `person_id` (team_member, from `FT_TEAM_MEMBER_PERSON_ID`, D-36) and expiry. The session is rotated on login and deleted on logout. Tokens are never sent to the browser.
+- Role = `config/roles.yaml` email→role; a `team_member` entry also names that member's own `person_id`, unique per entry (D-73). An unknown email gets 403 and no session (D-31); a member whose person is not in the loaded pack gets no session. The file is re-read when it changes.
+- Session: random 32-byte cookie `ft_session` (HttpOnly, SameSite=Lax, Secure when https, Path=/). The DB stores only `sha256(cookie)` with role, `person_id` (team_member, from their own roles.yaml entry, D-73), an HMAC of the e-mail, expiry and last-seen time. Every request re-checks the role and person against the current role file and ends the session on a mismatch; a session also ends after `FT_SESSION_IDLE_MINUTES` (30) idle or `FT_SESSION_TTL_MINUTES` (480) in total (D-77). The session is rotated on login and deleted on logout. Tokens are never sent to the browser.
 - Tests run the IdP in-process (ASGI transport): the full login flow is S8 and runs in CI, no network.
 
 ## 10. UI (ui-worker)
@@ -254,7 +255,7 @@ The orchestrator applies it on `main`, bumps `CONTRACT_VERSION` (and `SCHEMA_VER
 - Elimination re-identification (D-16).
 - Model drift between runs is masked by the cache. Live evals catch it.
 - The unseen pack's format.
-- The local IdP is demo-grade (shared per-boot demo password, in-memory keys, localhost only). Production would use a managed provider (D-51).
+- The local IdP is demo-grade (per-boot demo passwords, in-memory keys, localhost only). Production would use a managed provider (D-51).
 - Call-level lineage makes erasure re-derive most findings (cheap, but visible as "stale" for a minute or two).
 
 ## 19. Observability (depth item, after Core; D-49)

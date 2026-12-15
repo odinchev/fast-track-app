@@ -25,6 +25,7 @@ answers or numbers from the real pack; counts and durations only.
 | 2026-12-14 | ai-evals-worker (Sonnet 5.5) | PR #4 round 3: owner rule, relabel, re-record | 9.5 min, 16 tool calls | 308k tokens (cumulative) | CI green; live gate PASSED |
 | 2026-12-14 | owasp-reviewer (Opus) | re-review PR #4 | 7.0 min, 59 tool calls | 222k tokens | changes required: 1 high, 3 medium, 4 low |
 | 2026-12-14 | ai-evals-worker (Sonnet 5.5) | PR #4 round 4: OWASP fixes, D-71 | 16.1 min, 39 tool calls | 345k tokens (cumulative) | CI green; offline gate kept at 0.90 (lower floor refused by permission check) |
+| 2026-12-15 | auth-api-worker (Sonnet 5.5) | PR #3 round 3: Oleg's human review (5 items) | 12.3 min, 15 tool calls | 328k tokens (cumulative) | 170 RBAC tests, 478 total, CI green, left open |
 
 ## Harness catches (bad output stopped before review)
 | When | Gate | What it caught | Fixed by |
@@ -61,6 +62,7 @@ answers or numbers from the real pack; counts and durations only.
 | 2026-12-14 | PR #2 feat/pipeline | green ×2 | merged as b85ab22 |
 | 2026-12-14 | PR #4 feat/ai-evals | green ×6 rounds | squash-merged as 3dd6091 |
 | 2026-12-14 | PR #5 feat/integration (draft) | green, incl. live gate | open (draft) |
+| 2026-12-15 | PR #3 feat/auth-api round 3 | green ×4 | open for re-review |
 
 ## Model spend (product runs)
 | When | Pack | Stage | Cost USD | Wall time | Notes |
