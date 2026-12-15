@@ -10,8 +10,8 @@ to paste into a PR. Exit 0 when every check passes, 1 otherwise.
 
 Every demo account has its own password (D-75): pass the ones the IdP printed (or was pinned to).
 Both team members must be mapped to a person of the loaded pack in the role file (D-73): the
-committed config/roles.yaml maps them to synthetic ids of tests/packs/messy; for another pack,
-point FT_ROLE_MAP at a role file outside the repository.
+committed config/roles.demo.yaml maps them to synthetic ids of tests/packs/messy (run.sh uses it
+for that pack only); for another pack, point FT_ROLE_MAP at a role file outside the repository.
 
 The Ask questions are generic and pack-independent; one live Ask costs a few cents.
 """

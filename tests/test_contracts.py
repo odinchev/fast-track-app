@@ -19,6 +19,7 @@ from src.contracts import (
     PHONE_REDACTION,
     PRICES,
     SCHEMA_PATH,
+    SCHEMA_VERSION,
     AskRequest,
     AskStatus,
     CommitmentKind,
@@ -434,3 +435,74 @@ def test_settings_loads_anthropic_key_masked(
     from_env = Settings(_env_file=dotenv)
     assert from_env.anthropic_api_key is not None
     assert from_env.anthropic_api_key.get_secret_value() == "test-only-env-wins"
+
+
+_V1_SESSIONS = """
+DROP TABLE session_spans;
+DROP TABLE sessions;
+CREATE TABLE sessions (
+  session_hash TEXT PRIMARY KEY,
+  role         TEXT NOT NULL CHECK (role IN ('ceo','coach','team_member')),
+  person_id    TEXT REFERENCES people (person_id) ON DELETE CASCADE,
+  created_at   TEXT NOT NULL,
+  expires_at   TEXT NOT NULL,
+  CHECK ((role = 'team_member') = (person_id IS NOT NULL))
+) STRICT;
+INSERT INTO sessions VALUES ('h1', 'ceo', NULL, '2026-01-01T00:00:00.000Z',
+  '2026-01-02T00:00:00.000Z');
+"""
+
+
+def _as_schema(db: Path, version: str) -> None:
+    """Turn a current database back into the schema-1 shape (sessions v1, no session_spans)."""
+    conn = sqlite3.connect(db)
+    conn.executescript(_V1_SESSIONS)
+    conn.execute("UPDATE schema_meta SET value = ? WHERE key = 'schema_version'", (version,))
+    conn.commit()
+    conn.close()
+
+
+def test_a_schema_1_database_is_upgraded_in_place_and_erasures_stay(
+    messy_pack_dir: Path, tmp_path: Path
+) -> None:
+    """D-80: an older database is migrated, never rebuilt from the pack (which un-erases, D-29)."""
+    from src.pipeline.__main__ import main
+
+    db = tmp_path / "v1.db"
+    assert main(["ingest", str(messy_pack_dir), "--db", str(db)]) == 0
+    assert main(["erase", "K-06", "--db", str(db), "--yes", "--no-rederive"]) == 0
+    _as_schema(db, "1")
+
+    # run.sh's ingest step, without --rebuild: upgraded in place and skipped, not re-ingested
+    assert main(["ingest", str(messy_pack_dir), "--db", str(db)]) == 0
+    conn = open_db(db)
+    meta = dict(conn.execute("SELECT key, value FROM schema_meta").fetchall())
+    assert meta["schema_version"] == SCHEMA_VERSION
+    assert meta["pack_fingerprint"] == "erased"
+    assert conn.execute("SELECT COUNT(*) FROM people WHERE person_id = 'K-06'").fetchone()[0] == 0
+    assert (
+        conn.execute(
+            "SELECT COUNT(*) FROM raw_records WHERE subject_person_id = 'K-06'"
+        ).fetchone()[0]
+        == 0
+    )
+    cols = {r["name"] for r in conn.execute("PRAGMA table_info(sessions)")}
+    assert {"email_hash", "last_seen_at"} <= cols
+    assert conn.execute("SELECT COUNT(*) FROM sessions").fetchone()[0] == 0  # sessions reset
+    names = {r[0] for r in conn.execute("SELECT name FROM sqlite_master")}
+    assert {"session_spans", "trg_session_spans_cap"} <= names
+    conn.close()
+
+
+def test_an_unknown_schema_version_is_refused_and_left_untouched(
+    messy_pack_dir: Path, tmp_path: Path
+) -> None:
+    from src.pipeline.runner import build_database
+
+    db = tmp_path / "v0.db"
+    build_database(messy_pack_dir, db)
+    _as_schema(db, "0")
+    before = db.read_bytes()
+    with pytest.raises(RuntimeError):
+        open_db(db)
+    assert db.read_bytes() == before

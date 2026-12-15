@@ -48,7 +48,9 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 # (roles.yaml), session idle timeout, proxy trust switch, AskEngine cancel signal; schema 2
 # (sessions.email_hash, sessions.last_seen_at, session_spans). 0.3.0 is the observability
 # contract on feat/integration (D-72).
-CONTRACT_VERSION: Final = "0.4.0"
+# 0.4.1 (PR #3 round 5 CCRs): in-place schema 1 -> 2 migration in open_db; session idle
+# minimum 5 minutes.
+CONTRACT_VERSION: Final = "0.4.1"
 SCHEMA_VERSION: Final = "2"
 SCHEMA_PATH: Final = Path(__file__).resolve().parent / "db" / "schema.sql"
 MIN_SQLITE_VERSION: Final = (3, 44, 0)
@@ -67,12 +69,59 @@ FILE_DB_PRAGMAS: Final[tuple[str, ...]] = (
 )
 
 
+# In-place upgrades from an older schema version (D-80). A rebuild would re-ingest the pack and
+# bring erased people back (D-29), so a known older version is upgraded instead. Each entry is
+# the SQL that runs before schema.sql, in one transaction with it and the version bump. Only
+# disposable tables may be dropped; customer data is never touched.
+_MIGRATIONS: Final[dict[str, str]] = {
+    # 1 -> 2: sessions gain email_hash + last_seen_at and session_spans is new. Sessions are
+    # disposable (people sign in again), so the table is dropped and schema.sql recreates it.
+    "1": "DROP TABLE IF EXISTS sessions;",
+}
+
+
+def _stored_schema_version(conn: sqlite3.Connection) -> str | None:
+    if (
+        conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'schema_meta'"
+        ).fetchone()
+        is None
+    ):
+        return None
+    row = conn.execute("SELECT value FROM schema_meta WHERE key = 'schema_version'").fetchone()
+    return None if row is None else str(row[0])
+
+
+def _migrate(conn: sqlite3.Connection) -> None:
+    """Upgrade a database at a known older version to SCHEMA_VERSION in one transaction.
+
+    Two processes opening the same old file at once may both run it; the second only drops and
+    recreates the (then new, disposable) sessions table again.
+    """
+    step = _MIGRATIONS.get(_stored_schema_version(conn) or "")
+    if step is None:
+        return
+    script = "BEGIN IMMEDIATE;\n" + step + "\n" + SCHEMA_PATH.read_text(encoding="utf-8")
+    try:
+        conn.executescript(script)  # leaves the transaction open: no COMMIT in the script
+        conn.execute(
+            "UPDATE schema_meta SET value = ? WHERE key = 'schema_version'", (SCHEMA_VERSION,)
+        )
+        conn.commit()
+    except sqlite3.Error:
+        if conn.in_transaction:
+            conn.rollback()
+        raise
+
+
 def open_db(
     path: str | Path, *, apply_schema: bool = True, check_same_thread: bool = True
 ) -> sqlite3.Connection:
     """The only way to open the database: applies the connection contract, then the schema.
 
-    Rows come back as sqlite3.Row. Applying the schema is idempotent and commits.
+    Rows come back as sqlite3.Row. Applying the schema is idempotent and commits. A database at
+    a known older schema version is upgraded in place first (`_MIGRATIONS`), also when
+    `apply_schema` is False; any other version is refused.
     """
     if sqlite3.sqlite_version_info < MIN_SQLITE_VERSION:
         raise RuntimeError(f"SQLite {sqlite3.sqlite_version} is older than the required 3.44")
@@ -87,6 +136,15 @@ def open_db(
     if not in_memory:
         for pragma in FILE_DB_PRAGMAS:
             conn.execute(pragma)
+    try:
+        _migrate(conn)
+        stored = _stored_schema_version(conn)
+    except sqlite3.Error:
+        conn.close()
+        raise
+    if stored is not None and stored != SCHEMA_VERSION:  # refuse before changing anything
+        conn.close()
+        raise RuntimeError("database schema version does not match contracts.SCHEMA_VERSION")
     if apply_schema:
         conn.executescript(SCHEMA_PATH.read_text(encoding="utf-8"))
     row = conn.execute("SELECT value FROM schema_meta WHERE key = 'schema_version'").fetchone()
@@ -973,7 +1031,8 @@ class Settings(BaseSettings):
     idp_password_member2: SecretStr = SecretStr("")
     session_secret: SecretStr = SecretStr("")
     session_ttl_minutes: int = Field(default=480, ge=5, le=1440)  # absolute session lifetime
-    session_idle_minutes: int = Field(default=30, ge=1, le=1440)  # ends after this much idle time
+    # Ends after this much idle time. At least 5: last_seen_at is refreshed at most once a minute.
+    session_idle_minutes: int = Field(default=30, ge=5, le=1440)
     role_map: Path = Path("config/roles.yaml")
     # Honour X-Forwarded-For for per-client limits ONLY behind a proxy you control (any client
     # can set the header, so trusting it by default would let one client pose as many).
