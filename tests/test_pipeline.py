@@ -2670,3 +2670,103 @@ def test_int_cp1252_german_text_with_a_curly_quote_after_sharp_s_loads(tmp_path:
     assert conn.execute("SELECT full_name FROM people WHERE person_id = 'P-3'").fetchone()[0] == (
         "Zoë Wäß” Müller"
     )
+
+
+# ----------------------------------------------------------------------------- round 4
+
+
+def _all_raw(conn: sqlite3.Connection) -> str:
+    return " ".join(r[0] for r in conn.execute("SELECT raw_text FROM raw_records"))
+
+
+@pytest.mark.parametrize(
+    "row", ['P-6,"Quincy Marsh,Courier,Ops,P-1,no', 'P-6,Quincy Marsh,Courier,Ops,P-1,"no']
+)
+def test_int_erasing_a_person_whose_own_row_is_malformed_removes_name_everywhere(
+    tmp_path: Path, row: str
+) -> None:
+    people = str(good_files()["people.csv"]) + row + "\n"
+    meeting = _meeting(
+        "[09:00] Alba Rowe: Opening.", "[09:01] Quincy Marsh: Quincy words here."
+    ).replace("Bram Tully (Courier)", "Quincy Marsh (Courier)")
+    pack = write_pack(
+        tmp_path / "pack",
+        {**good_files(), "people.csv": people, "meetings/2026-01-05-ops-sync.txt": meeting},
+    )
+    code, conn = _ingest_and_erase_code(pack, tmp_path, "P-6")
+    assert code == 0
+    left = _all_raw(conn)
+    assert "Quincy" not in left
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "09:03 Bram Tully: Late words.",
+        "(09:04) Bram Tully: Late words.",
+        "[09:06] Bram Tully - Late words.",
+    ],
+)
+def test_int_turn_like_lines_are_never_credited_to_the_previous_speaker(
+    tmp_path: Path, line: str
+) -> None:
+    meeting = _meeting("[09:00] Alba Rowe: Opening.", line, "tail of that line")
+    pack = write_pack(
+        tmp_path / "pack", {**good_files(), "meetings/2026-01-05-ops-sync.txt": meeting}
+    )
+    conn0 = build(pack, tmp_path)[0]
+    assert not any(
+        "Late words" in (r[0] or "")
+        for r in conn0.execute("SELECT text_redacted FROM spans WHERE person_id = 'P-1'")
+    )
+    code, conn = _ingest_and_erase_code(pack, tmp_path, "P-2")
+    assert code == 0
+    left = _all_raw(conn)
+    assert "Late words" not in left
+    assert "tail of that line" not in left
+    assert "Opening." in left
+
+
+def test_int_continuation_after_an_unresolved_speaker_is_erased_with_them(tmp_path: Path) -> None:
+    # "Quincy" alone is ambiguous between two people, so the turn is unresolved (D-09)
+    people = (
+        str(good_files()["people.csv"])
+        + "P-6,Quincy Marsh,Courier,Ops,P-1,no\nP-7,Quincy Vale,Courier,Ops,P-1,no\n"
+    )
+    meeting = _meeting("[09:00] Quincy: Opening.", "carried on in the next line")
+    pack = write_pack(
+        tmp_path / "pack",
+        {**good_files(), "people.csv": people, "meetings/2026-01-05-ops-sync.txt": meeting},
+    )
+    conn0 = build(pack, tmp_path)[0]
+    assert "carried on" in _all_raw(conn0)
+    code, conn = _ingest_and_erase_code(pack, tmp_path, "P-6")
+    assert code == 0
+    assert "carried on" not in _all_raw(conn)
+
+
+def test_int_renamed_answer_text_column_is_loud(tmp_path: Path) -> None:
+    answers = "response_id,person_id,question_id,score,answer\nR-1,P-1,Q-1,9,Some words.\n"
+    conn, summary = small(tmp_path, **{"survey_answers.csv": answers})
+    assert summary.status == "partial"
+    rows = [
+        r
+        for r in rule_rows(conn, QuarantineRule.CSV_MISSING_COLUMN)
+        if r["reason"].startswith("missing=answer_text")
+    ]
+    assert [r["reason"] for r in rows] == ["missing=answer_text unknown_columns=1"]
+
+
+def test_int_answer_text_is_optional_when_nothing_else_is_unknown(tmp_path: Path) -> None:
+    answers = "response_id,person_id,question_id,score\nR-1,P-1,Q-1,9\n"
+    _, summary = small(tmp_path, **{"survey_answers.csv": answers})
+    assert summary.status == "succeeded"
+
+
+@pytest.mark.parametrize("junk", ["  \r\n,,,\r\n", ";;;\n \t \n"])
+def test_int_junk_lines_above_the_header_are_skipped(tmp_path: Path, junk: str) -> None:
+    people = junk + str(good_files()["people.csv"])
+    conn, summary = small(tmp_path, **{"people.csv": people})
+    assert summary.status == "succeeded"
+    assert _count(conn, "people") == 5
+    assert rule_rows(conn, QuarantineRule.CSV_FIELD_COUNT) == []
