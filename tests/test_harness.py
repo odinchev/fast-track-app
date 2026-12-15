@@ -420,3 +420,15 @@ def test_run_sh_uses_the_absolute_pack_path_after_cd() -> None:
     after_cd = "\n".join(lines[cd_at + 1 :])
     assert '"$PACK"' not in after_cd
     assert 'ingest "$PACK_ABS"' in after_cd
+
+
+def test_subagent_gate_diffs_fix_branches_against_integration(tmp_path: Path) -> None:
+    from scripts.hooks.subagent_gate import base_ref
+
+    def on(branch: str) -> str:
+        subprocess.run(["git", "checkout", "-q", "-B", branch], cwd=tmp_path, check=True)
+        return base_ref(tmp_path)
+
+    subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
+    assert on("fix/int-ai") == "origin/feat/integration"
+    assert on("feat/ai-evals") == "main"
