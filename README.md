@@ -60,6 +60,20 @@ and point `FT_ROLE_MAP` at it; a member whose person is not in the pack gets no 
 Editing the role file takes effect on the next request, without a restart; a role file that
 fails to load signs everyone out until it is fixed.
 
+A role file for a real pack has the same format as `config/roles.demo.yaml`. Use person ids
+from that pack's `people.csv` (the ids below are placeholders):
+
+```yaml
+roles:
+  ceo@example.com: ceo
+  coach@example.com: coach
+  member1@example.com: {role: team_member, person_id: <person id>}
+```
+
+```sh
+FT_ROLE_MAP="$HOME/ft-roles.yaml" ./run.sh /path/to/pack
+```
+
 Every account has its own password (D-75). The provider generates them at boot and prints each
 once in the terminal. To choose one, set `FT_IDP_PASSWORD_CEO`, `FT_IDP_PASSWORD_COACH`,
 `FT_IDP_PASSWORD_MEMBER1` or `FT_IDP_PASSWORD_MEMBER2`. The OIDC client secret, session secret
