@@ -2913,3 +2913,43 @@ def test_the_drive_letter_case_of_the_pack_path_does_not_change_the_hash() -> No
     text = str(MESSY_PACK)
     flipped = Path(text[0].swapcase() + text[1:])  # e.g. c:\... vs C:\...
     assert _pack_hash(flipped) == synthetic_pack_path_hash()  # resolve() normalises it
+
+
+def test_a_reader_during_a_valid_role_reload_never_sees_an_empty_map(
+    make_stack: StackFactory, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Load first, publish after: an ordinary edit must not sign out a user mid-request."""
+    import src.api.roles as roles_module
+
+    roles = _roles_file(tmp_path, "  ceo@example.com: ceo\n  coach@example.com: coach\n")
+    stack = make_stack(role_map=roles)
+    coach = stack.as_role(Role.COACH)
+    assert coach.get("/api/me").status_code == 200
+    original = roles_module.load_role_map
+    loading, proceed = threading.Event(), threading.Event()
+
+    def slow(path: Path) -> Any:
+        loading.set()
+        proceed.wait(10)
+        return original(path)
+
+    monkeypatch.setattr(roles_module, "load_role_map", slow)
+    roles.write_text(
+        "roles:\n  ceo@example.com: ceo\n  coach@example.com: coach\n  new@example.com: coach\n",
+        encoding="utf-8",
+    )
+    os.utime(roles, (time.time() + 5, time.time() + 5))
+    directory = stack.app.state.roles
+    results: list[Any] = []
+    reloader = threading.Thread(target=lambda: results.append(directory.lookup("ceo@example.com")))
+    reloader.start()
+    assert loading.wait(10)  # the reload is in progress and slow
+    reader = threading.Thread(target=lambda: results.append(directory.lookup("coach@example.com")))
+    reader.start()
+    time.sleep(0.3)
+    proceed.set()
+    reloader.join(10)
+    reader.join(10)
+    assert len(results) == 2 and all(r is not None for r in results)  # never None, never empty
+    assert coach.get("/api/me").status_code == 200  # and the session was not deleted
+    assert _live_sessions(stack) == 1

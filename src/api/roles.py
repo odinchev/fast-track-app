@@ -129,14 +129,17 @@ class RoleDirectory:
         with self._lock:
             if stamp == self._stamp:
                 return
-            self._mapping = {}  # closed until a load succeeds: no path below can leave the old map
-            self._stamp = stamp
+            # Load FIRST, publish after: a reader that sees the stale stamp blocks on this lock and
+            # then uses the published map, so nobody ever sees a half-done reload (an empty map
+            # during an ordinary edit would sign out users who have a request in flight).
             try:
-                self._mapping = load_role_map(self._path)
+                new = load_role_map(self._path)
+                self._mapping = new
             except Exception as exc:  # noqa: BLE001 - ANY failure fails closed; class name only
                 # FAIL CLOSED: a file that no longer parses (or is gone) must not keep a user you
                 # just removed signed in. An empty map: live sessions get 401 on their next
                 # request and logins get 403 until the file is fixed (the next edit reloads).
+                self._mapping = {}
                 from src.api.middleware import emit
 
                 emit(
@@ -147,3 +150,5 @@ class RoleDirectory:
                         error_type=type(exc).__name__,
                     )
                 )
+            finally:
+                self._stamp = stamp  # only now, whatever happened: every path published a map
