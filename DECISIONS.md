@@ -59,7 +59,7 @@ Never rewrite or renumber a decision. To change one, add a new decision at the b
 - **D-39** Spend is capped at $2.00 per derive run and $0.25 per Ask answer, checked before every call. Ask is limited to 10 per minute per session and 500 characters. *Reason:* OWASP LLM06, plus a predictable demo bill. → *Ask limit updated by D-78 (per user and role; a timed-out Ask stops spending).*
 - **D-40** Costs use `contracts.PRICES` (published rates as of 2026-11-03). A model we have no price for is costed at the top tier and flagged. *Reason:* the reported cost must never be an under-estimate.
 - **D-41** Everything runs on the host via `uv` (and npm for the UI build): no Docker anywhere. *Reason:* one command on any laptop, no container runtime, and no issuer-hostname mismatch between browser and container (supersedes the earlier Dex-in-Docker plan, D-51).
-- **D-42** Time to first finding is measured from ingest start to the first verified finding committed. *Reason:* that is the wait a coach actually feels.
+- **D-42** Time to first finding is measured from ingest start to the first verified finding committed. *Reason:* that is the wait a coach actually feels. → *A re-derive no longer replaces it: D-84.*
 
 ### Evals, agents, delivery
 - **D-43** Client data never enters the repo. Golden labels reference spans by id + sha256. Tests use synthetic fixtures. CI restores the pack from a secret. Hooks, pre-commit and CI scan for copied client text. *Reason:* "treat it as real client data". → *"CI restores the pack from a secret" was replaced by D-54; see D-79.*
@@ -107,7 +107,7 @@ Never rewrite or renumber a decision. To change one, add a new decision at the b
 
 ## D-72 · How the Observability item is built
 **Context.** Core passed the end-to-end check on both packs (draft PR #5), so the depth item from D-49 was built on `feat/integration`. Trace ids, `X-Trace-Id` and the Ask footer (trace, cost, latency) already existed.
-**Decision.**
+**Decision.** → *Updated by D-85 (the error rule covers every request).*
 - Contracts 0.3.0, additive only: `AskAnswer.price_known` (false when any call behind the answer had no price: the cost shown is a lower bound) and `RunMetricsOut.ask_answers / ask_p50_ms / ask_p95_ms` (nearest-rank, rate-limited requests excluded).
 - A new telemetry table `quote_rejections` (counts only) so the alert can see render-time verification failures. It is created with `CREATE TABLE IF NOT EXISTS`, so existing databases gain it without a schema version bump.
 - `src/ops/alerts.py` reads `ingest_runs`, `ask_requests` and `quote_rejections` only. Four rules in `ops/alerts.yaml`, 15-minute window. Run-cost baseline: $0.065, the derive-only cost of the synthetic pack (`ingest_runs.cost_usd`). A first draft used $0.13 from eval-gate runs, which include Ask calls; the end-to-end check showed the mismatch (it would only page at about 4× the real cost).
@@ -203,3 +203,29 @@ The first fix for the reload then emptied the map before loading. A request on a
 - Owner accuracy and topic recall@5 sit near their floors and vary between runs (EVALS.md).
 - Erasure leaves other people's free-text mentions of the erased person (TASKS.md item 5, policy open).
 - Old remote branches and PR refs may still hold real-pack identifiers (TASKS.md item 4, needs a human decision).
+
+## D-84 · Fixes from the integration bug hunt and PRD review (updates D-42)
+**Context.** The gaps in the 7 core items that had a code fix (D-83 lists the rest) were fixed on `fix/int-*` branches, each with a proving test, and merged into `feat/integration` (PRs #8–#12).
+**Decision.**
+- **Run measurements (ai-evals).** `ingest_runs` keeps the cost, calls, tokens, wall time and time to first finding of the run's first complete derive. A complete derive is one that succeeded, or was later marked stale by an erasure, and published a finding. A re-derive at boot or after an erasure updates only `derive_status`, and every call is still logged in `llm_calls`. A failed or partial first derive stays open, and the next derive completes it, measured from ingest start.
+- **Erasure (ai-evals, pipeline).**
+  - The extract prompt names the meeting's participants, so each participant is now a lineage input of that call. Erasing an attendee who never spoke removes the call's cache row.
+  - A person id written in another case resolves to the `people.csv` spelling. This covers loaded rows, quarantined rows and manager cells, so erasure reaches them all.
+- **Messy exports (pipeline).**
+  - CSV files fall back from UTF-8 to UTF-16 (with a BOM) and then to Windows-1252, with a warning each time.
+  - The delimiter is detected (`,` `;` tab) and an Excel `sep=` line is honoured. Header names are normalised, then matched exactly.
+  - One unterminated quote costs one row, not the file.
+  - Scores like `7.0` and `7/10` are accepted.
+  - A missing questions file is reported, and a run with answers but none loaded is `partial`.
+  - 12-hour turn times, `Name (Role):` speaker labels and three more meeting date formats are accepted.
+- **Derive CLI (ai-evals).** An unexpected error prints its type only, never its text, and exits 1.
+- **Harness (orchestrator).** `run.sh` passes the absolute pack path to ingest. The subagent gate diffs `fix/int-*` branches against `feat/integration`. A harness test that ran git under the pre-push hook's `GIT_DIR` changed the real repository's config; it now clears `GIT_*` first.
+**Limit.** A re-derive that fails after a measured run sets `failed`, so the next derive re-measures that run. This is rare, since re-derives replay from the cache. A score that is not a whole number from 1 to 10 still rejects its row, because the schema needs a score.
+
+## D-85 · Observability: the error rule covers every request (updates D-72)
+**Context.** The PRD's paging rule says "errors over 5% in 15 minutes". D-72 measured errors on Ask requests only.
+**Decision.** A new rule, `error_rate`, pages when more than 5% of all HTTP requests in the window ended in a server error (5xx). It reads `request_traces`, which holds route templates and status codes only. Refusals (4xx) are the server working, so they do not count. The Ask error rule stays alongside it. The other parts of the item were already in place from D-72:
+- a trace id on every request (`X-Trace-Id`, `request_traces`);
+- the exact USD cost and latency of every answer, with a flag when a price is unknown;
+- a page on any render-time quote failure, an Ask p95 over 20 s, and a run cost over twice the baseline.
+**Status.** Observability is complete as specified. The run-cost baseline is still the synthetic pack's, so a larger pack can page on cost until its own baseline is measured (D-72).
