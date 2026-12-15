@@ -2575,3 +2575,76 @@ def test_int_erasure_scrubs_a_manager_cell_in_another_case(tmp_path: Path) -> No
     conn = _ingest_and_erase(pack, tmp_path, "P-2")
     raw = conn.execute("SELECT raw_text FROM raw_records WHERE raw_text LIKE 'P-4,%'").fetchone()[0]
     assert raw == "P-4,Dov Lane,Dispatcher,Ops,,yes"
+
+
+# ----------------------------------------------------------------------------- PR #5 review round
+
+
+def _ingest_and_erase_code(
+    pack: Path, tmp_path: Path, person_id: str
+) -> tuple[int, sqlite3.Connection]:
+    db_path = tmp_path / "round.db"
+    build_database(pack, db_path)
+    code = main(["erase", person_id, "--db", str(db_path), "--yes", "--no-rederive"])
+    return code, open_db(db_path)
+
+
+@pytest.mark.parametrize("target", ["P-3", "P-6"])
+def test_int_erasure_survives_an_unclosed_quote_row_in_people(tmp_path: Path, target: str) -> None:
+    people = str(good_files()["people.csv"]) + 'P-6,"Quincy Marsh,Courier,Ops,P-1,no\n'
+    pack = write_pack(tmp_path / "pack", {**good_files(), "people.csv": people})
+    conn0 = build(pack, tmp_path)[0]
+    assert len(rule_rows(conn0, QuarantineRule.CSV_MALFORMED)) == 1
+    code, conn = _ingest_and_erase_code(pack, tmp_path, target)
+    assert code == 0
+    left = " ".join(r[0] for r in conn.execute("SELECT raw_text FROM raw_records"))
+    assert ("Quincy" in left) == (target != "P-6")
+
+
+def _multiline_answers(prefix: str) -> str:
+    return prefix + _answers_with(
+        'R-1,P-1,Q-1,9,"First line,\nsecond line"',
+        "R-2,P-2,Q-1,3,Plain.",
+    )
+
+
+@pytest.mark.parametrize("prefix", ["", "\n", "sep=,\n", "sep=,\n\n"])
+def test_int_multiline_answer_loads_after_blank_or_sep_lines(tmp_path: Path, prefix: str) -> None:
+    conn, _ = small(tmp_path, **{"survey_answers.csv": _multiline_answers(prefix)})
+    assert rule_rows(conn, QuarantineRule.CSV_MALFORMED) == []
+    assert sorted(r[0] for r in conn.execute("SELECT response_id FROM survey_responses")) == [
+        "R-1",
+        "R-2",
+    ]
+
+
+def test_int_utf8_file_with_one_bad_byte_is_rejected_not_mojibake(tmp_path: Path) -> None:
+    people = str(good_files()["people.csv"]).replace("Cleo Ward", "Zoë Ward").encode("utf-8")
+    conn, _ = small(tmp_path, **{"people.csv": people.replace(b"Dov", b"D\xa0v")})
+    assert [r["disposition"] for r in rule_rows(conn, QuarantineRule.FILE_ENCODING)] == ["rejected"]
+    assert _count(conn, "people") == 0
+
+
+def test_int_genuine_cp1252_file_still_loads(tmp_path: Path) -> None:
+    people = str(good_files()["people.csv"]).replace("Cleo Ward", "Zoë Ward").encode("cp1252")
+    conn, _ = small(tmp_path, **{"people.csv": people})
+    assert [r["disposition"] for r in rule_rows(conn, QuarantineRule.FILE_ENCODING)] == ["warned"]
+    assert _count(conn, "people") == 5
+
+
+def test_int_unclosed_quote_in_last_column_does_not_swallow_the_next_row(tmp_path: Path) -> None:
+    answers = _answers_with(
+        'R-1,P-1,Q-1,9,"Lost quote here',
+        'R-2,P-2,Q-1,3,"Walrus words quoted"',
+        "R-3,P-3,Q-1,2,Fine.",
+    )
+    pack = write_pack(tmp_path / "pack", {**good_files(), "survey_answers.csv": answers})
+    conn0 = build(pack, tmp_path)[0]
+    assert [r["locator"] for r in rule_rows(conn0, QuarantineRule.CSV_MALFORMED)] == ["row:2"]
+    assert sorted(r[0] for r in conn0.execute("SELECT response_id FROM survey_responses")) == [
+        "R-2",
+        "R-3",
+    ]
+    code, conn = _ingest_and_erase_code(pack, tmp_path, "P-2")
+    assert code == 0
+    assert "Walrus" not in " ".join(r[0] for r in conn.execute("SELECT raw_text FROM raw_records"))

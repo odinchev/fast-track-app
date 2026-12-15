@@ -625,7 +625,7 @@ class _Loader:
             return None
         file_id, decoded = prepared
         delimiter, has_sep = csv_dialect(decoded.text)
-        records = parse_csv(decoded.text, delimiter, isolate=True, header_ordinal=1 + has_sep)
+        records = parse_csv(decoded.text, delimiter, isolate=True)
         if has_sep:
             records[0] = replace(records[0], directive=True)
         header = next((r for r in records if not r.is_blank), None)
