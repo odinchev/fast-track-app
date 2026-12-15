@@ -23,8 +23,31 @@ for arg in "$@"; do
   esac
 done
 [ -d "$PACK" ] || { echo "run.sh: pack directory not found: $PACK" >&2; exit 2; }
+PACK_ABS=$(cd "$PACK" && pwd -P)
 
 cd "$(dirname "$0")"
+REPO_ABS=$(pwd -P)
+
+# Roles (D-80). The default config/roles.yaml maps no team members. The demo member logins map to
+# people of the SYNTHETIC pack only, so config/roles.demo.yaml is used for tests/packs/messy and
+# for nothing else: on any other pack a demo login could otherwise open a real person's answers.
+# For member logins on another pack, set FT_ROLE_MAP to a role file outside the repository.
+if [ -z "${FT_ROLE_MAP:-}" ]; then
+  if [ "$PACK_ABS" = "$REPO_ABS/tests/packs/messy" ]; then
+    FT_ROLE_MAP=config/roles.demo.yaml
+    export FT_ROLE_MAP
+  else
+    echo "run.sh: team member logins are off for this pack (set FT_ROLE_MAP to a role file outside the repository)" >&2
+  fi
+else
+  case "$FT_ROLE_MAP" in
+    *roles.demo.yaml)
+      if [ "$PACK_ABS" != "$REPO_ABS/tests/packs/messy" ]; then
+        echo "run.sh: config/roles.demo.yaml is only for tests/packs/messy" >&2
+        exit 2
+      fi ;;
+  esac
+fi
 command -v uv >/dev/null 2>&1 || { echo "run.sh: uv is required (https://docs.astral.sh/uv/)" >&2; exit 2; }
 
 echo "==> Python environment"
@@ -46,6 +69,7 @@ if [ -z "${FT_SESSION_SECRET:-}" ]; then FT_SESSION_SECRET=$(gen_secret); export
 
 echo "==> Ingest"
 # Skips when the DB already holds an ingest of this pack; --rebuild forces a fresh DB (D-29).
+# A DB at an older known schema version is upgraded in place (D-80).
 uv run --no-sync python -m src.pipeline ingest "$PACK" $REBUILD
 
 echo "==> Derive findings"
@@ -66,6 +90,6 @@ echo "==> App on http://localhost:8000"
 uv run --no-sync uvicorn src.api.app:app --host 127.0.0.1 --port 8000 --no-access-log &
 PIDS="$PIDS $!"
 
-echo "Logins: ceo@example.com, coach@example.com, member1@example.com, member2@example.com"
+echo "Logins: ceo@example.com, coach@example.com; member1@ and member2@example.com when the role file maps them"
 echo "(each account's own password is printed once by the OIDC provider above). Ctrl-C to stop."
 wait

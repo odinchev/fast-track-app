@@ -16,7 +16,7 @@ Updated by the orchestrator after every milestone (CLAUDE.md, Compaction Protoco
 - Merge policy: merge `feat/pipeline`, `feat/ai-evals`, `feat/ui` once reviewed and green; leave
   `feat/auth-api` open (D-57); then `feat/integration` = `main` + `feat/auth-api`, draft PR.
 - Observability (SPEC §19) only after all 7 Core items pass I1. Done on `feat/integration` (D-72).
-- End-to-end check: `./run.sh <pack>`, then `FT_IDP_PASSWORD_CEO=... FT_IDP_PASSWORD_COACH=... FT_IDP_PASSWORD_MEMBER1=... FT_IDP_PASSWORD_MEMBER2=... uv run python scripts/e2e_smoke.py` (one password per account from 0.4.0). Schema 2: an existing DB needs `--rebuild` once (an erased person comes back on rebuild, D-29). Stop child processes by port on Windows if the shell is killed.
+- End-to-end check: `./run.sh <pack>`, then `FT_IDP_PASSWORD_CEO=... FT_IDP_PASSWORD_COACH=... FT_IDP_PASSWORD_MEMBER1=... FT_IDP_PASSWORD_MEMBER2=... uv run python scripts/e2e_smoke.py` (one password per account from 0.4.0). A schema-1 DB is upgraded in place on first open (D-80); an unknown version is refused. Stop child processes by port on Windows if the shell is killed.
 
 ## Workers
 | Worker | Branch | Agent id | PR | State |
