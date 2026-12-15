@@ -78,7 +78,7 @@ Never rewrite or renumber a decision. To change one, add a new decision at the b
 - **D-54** CI evals (offline and live) run on the committed synthetic messy pack `tests/packs/messy/`, with its own golden set. The Lumen pack and its golden set are used locally only. No client data is uploaded to GitHub in any form (secret, artifact, log). *Reason:* the PRD says treat the pack as real client data; a repository secret is still a copy of it outside our control.
 - **D-55** The synthetic messy pack is orchestrator-owned and committed byte-for-byte (`tests/packs/** -text`), with planted traps listed in `tests/packs/messy.EXPECTED.md`. *Reason:* both the pipeline and evals workers depend on it in parallel, and "the second pack is messier" needs a reproducible stand-in.
 - **D-56** Worker branches are `feat/pipeline`, `feat/ai-evals`, `feat/auth-api`, `feat/ui`. Workers may push only their own branch (never force) and may only run `gh pr create|view|checks|status|diff|list`; merging is the orchestrator's job. *Reason:* each worker opens its own PR, but nobody can merge their own work.
-- **D-57** `feat/auth-api` stays open after review for a human code review; `feat/integration` (= `main` + `feat/auth-api`) carries the end-to-end test as a draft PR. *Reason:* the PRD asks for one agent PR reviewed as hard as a colleague's, and auth is where a miss costs most.
+- **D-57** `feat/auth-api` stays open after review for a human code review; `feat/integration` (= `main` + `feat/auth-api`) carries the end-to-end test as a draft PR. *Reason:* the PRD asks for one agent PR reviewed as hard as a colleague's, and auth is where a miss costs most. → *Where the open PR's own changes land: D-81.*
 - **D-58** The design handoff is `design/index.html` (the brief named `index_2.html`, which is not in the bundle). The UI follows its layout and flow, with data from the API only. *Reason:* the export holds a single page; it is the v2 described in `DESIGN.md`.
 - **D-59** The IdP prints the per-boot demo password once to the run.sh terminal, never to a log or trace. *Reason:* the evaluator needs to log in; a terminal banner is not a log, and the value dies with the process. → *Updated by D-75 (one password per account).*
 - **D-60** gitleaks runs with the default rules plus one allowlist (`.gitleaks.toml`): the Claude Design export's file-cache UUID, only under `design/`, only in its `data-key="…"` / `s.fileKey === '…'` shape. *Reason:* it is a loader key, not a credential, and a narrow allowlist beats editing a vendor export or skipping the scan.
@@ -162,3 +162,12 @@ Never rewrite or renumber a decision. To change one, add a new decision at the b
 - The app refuses to start without `FT_SESSION_SECRET`, and one worker process is the supported deployment. The idle limit is at least 5 minutes. The Ask cancel signal is set in `finally`, and a slot ticket is released exactly once.
 - `request_traces` keeps 30 days. The quarantine view shows a folder and an opaque file number, never a file name.
 **Trade-off.** Member logins now need deliberate setup on any real pack, and a broken role file locks everyone out until it is fixed. Both failures are visible and safe.
+
+## D-81 · Changes an open PR needs land on feat/integration, not main (updates D-57)
+**Context.** During review rounds 4 and 5 of PR #3, the contract and schema changes the auth worker requested were committed to `main`, along with the worker fixes that PR needed (#6, #7). The worker branch picked them up by merging `main`. That left `main` with contracts for code Oleg had not approved (schema 2, per-account passwords, `session_spans`, the in-place migration). If PR #3 were rejected, `main` would keep a schema and settings that nothing uses.
+**Decision (Oleg, 2026-12-15).**
+- `main` holds approved work: the app without the open auth PR.
+- `feat/integration` = `main` + the open PR. It is the only branch where the full app runs, and it merges into `main` only after the PR is approved.
+- From now on, contract and schema changes, and other changes requested because of an open PR, land on `feat/integration`.
+- Work that does not depend on the open PR may still go straight to `main`.
+- What already landed on `main` stays: it is tested and green, and rewriting history needs a force push, which is denied.
