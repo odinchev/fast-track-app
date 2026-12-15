@@ -1,7 +1,8 @@
 """`python -m src.ai derive [--db P]`: run the model pipeline and print a JSON summary.
 
 The summary is `contracts.DeriveReport` (counts, cost, timings): no customer text. Exit codes:
-0 ok (a partial run is flagged in `notes`, so run.sh still serves), 2 no ingest run.
+0 ok (a partial run is flagged in `notes`, so run.sh still serves), 2 no ingest run, 1 any other
+failure (reported by exception type only: str(exc) and tracebacks can hold customer text).
 """
 
 from __future__ import annotations
@@ -37,6 +38,13 @@ def main(argv: list[str] | None = None) -> int:
     except DeriveError:
         print(json.dumps({"error": "no_ingest_run"}))
         return 2
+    except Exception as exc:  # noqa: BLE001 - str(exc) can hold customer text: never print it
+        print(
+            TraceEvent(event="error", ts=utc_now_iso(), error_type=type(exc).__name__).to_log(),
+            file=sys.stderr,
+        )
+        print("derive failed (internal error)", file=sys.stderr)
+        return 1
     finally:
         conn.close()
     logging.getLogger("ft.trace").info(
