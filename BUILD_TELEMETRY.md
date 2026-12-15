@@ -31,6 +31,7 @@ answers or numbers from the real pack; counts and durations only.
 | 2026-12-15 | ai-evals-worker (Sonnet 5.5) | #7 Ask engine cancel signal | 7.6 min, 14 tool calls | 362k tokens (cumulative) | 3 tests; CI green; squash-merged d18b60e |
 | 2026-12-15 | auth-api-worker (Sonnet 5.5) | PR #3 round 4 part 2 (on contracts 0.4.0) | 14.8 min, 24 tool calls | 99k tokens | all 7 items done; 202 RBAC tests, 518 total; CI green; left open |
 | 2026-12-15 | auth-api-worker (Sonnet 5.5) | PR #3 round 5: Oleg's 11 items + merge of round-5 CCRs | 13.1 + 10.6 min, 24 tool calls | 145k tokens | 215 RBAC tests, 533 total; CI green; left open |
+| 2026-12-15 | auth-api-worker (Sonnet 5.5) | PR #3 round 6: Oleg's 2 fixes + reload-race follow-up | 10.8 + 9.2 min, 35 tool calls | 171k tokens | 225 RBAC tests, 543 total; CI green; left open |
 
 ## Harness catches (bad output stopped before review)
 | When | Gate | What it caught | Fixed by |
@@ -62,6 +63,7 @@ answers or numbers from the real pack; counts and durations only.
 | 2026-12-15 | orchestrator review | schema bump made ingest silently rebuild an erased DB from the pack | #6: refuse unless --rebuild |
 | 2026-12-15 | human review (Oleg) | committed role file mapped demo logins to person ids usable on a real pack; no migration path | roles.demo.yaml for messy only; in-place migration (D-80) |
 | 2026-12-15 | Bash guard hook | orchestrator tried to copy a DB for a migration test, then to delete a real-pack DB | built a fresh v1 DB instead; deletion routed to Oleg |
+| 2026-12-15 | orchestrator review | round-6 reload fix emptied the map before loading: concurrent requests lost their sessions | load-then-publish under the lock; test fails on the old code |
 
 ## CI runs
 | When | Branch / PR | Result | Notes |
@@ -76,6 +78,7 @@ answers or numbers from the real pack; counts and durations only.
 | 2026-12-15 | PR #3 round 4 part 2 (1cddfd9) | green ×4 | open for Oleg |
 | 2026-12-15 | PR #6 feat/pipeline, PR #7 feat/ai-evals | green ×4 each | squash-merged 98d66d4, d18b60e |
 | 2026-12-15 | PR #3 round 5 (bddb667, 556ba1c) | green ×4 each | open for Oleg |
+| 2026-12-15 | PR #3 round 6 (57dc4fe, 372f17a); PR #5 3e380c3 | green ×4 each, live gate passed on PR #5 | open |
 
 ## Model spend (product runs)
 | When | Pack | Stage | Cost USD | Wall time | Notes |
