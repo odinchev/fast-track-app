@@ -971,8 +971,10 @@ class _Loader:
             )
 
     def _subject_from_cell(self, rec: CsvRecord, idx: int) -> str | None:
+        """The erasure seed from a person_id cell, spelled as in people.csv when it matches."""
         if idx < len(rec.fields):
-            return rec.fields[idx].value.strip() or None
+            cell = rec.fields[idx].value.strip().strip('"')
+            return self._canonical_person_id(cell, self._person_ids_by_key()) or None
         return None
 
     # ------------------------------------------------------------------ survey_questions.csv

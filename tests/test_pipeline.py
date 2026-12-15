@@ -2540,3 +2540,38 @@ def test_int_p8_meeting_header_dates(tmp_path: Path, written: str, stored: str |
     assert (row[0] if row else None) == stored
     if stored is None:
         assert rule_rows(conn, QuarantineRule.MEETING_HEADER)[0]["reason"] == "unusable=DATE"
+
+
+def _ingest_and_erase(pack: Path, tmp_path: Path, person_id: str) -> sqlite3.Connection:
+    db_path = tmp_path / "erase-case.db"
+    build_database(pack, db_path)
+    assert main(["erase", person_id, "--db", str(db_path), "--yes", "--no-rederive"]) == 0
+    return open_db(db_path)
+
+
+def test_int_erasure_reaches_rejected_rows_written_in_another_case(tmp_path: Path) -> None:
+    answers = _answers_with(
+        "R-1,p-2,Q-1,3,Zebra kept? no.",  # loaded
+        'R-2,p-2,Q-2,3,"Quokka unterminated',  # malformed
+        "R-3,p-2,Q-2,3,Walrus,too,many,cells",  # wrong width
+        "R-4,P-3,Q-1,4,Another person.",
+    )
+    pack = write_pack(tmp_path / "pack", {**good_files(), "survey_answers.csv": answers})
+    conn = _ingest_and_erase(pack, tmp_path, "P-2")
+    assert (
+        conn.execute(
+            "SELECT COUNT(*) FROM raw_records WHERE subject_person_id COLLATE NOCASE = 'P-2'"
+        ).fetchone()[0]
+        == 0
+    )
+    left = " ".join(r[0] for r in conn.execute("SELECT raw_text FROM raw_records"))
+    assert not any(word in left for word in ("Zebra", "Quokka", "Walrus"))
+    assert "Another person." in left
+
+
+def test_int_erasure_scrubs_a_manager_cell_in_another_case(tmp_path: Path) -> None:
+    people = str(good_files()["people.csv"]).replace("Dispatcher,Ops,P-2", "Dispatcher,Ops,p-2")
+    pack = write_pack(tmp_path / "pack", {**good_files(), "people.csv": people})
+    conn = _ingest_and_erase(pack, tmp_path, "P-2")
+    raw = conn.execute("SELECT raw_text FROM raw_records WHERE raw_text LIKE 'P-4,%'").fetchone()[0]
+    assert raw == "P-4,Dov Lane,Dispatcher,Ops,,yes"

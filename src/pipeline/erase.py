@@ -194,7 +194,7 @@ def _scrub_managers(conn: sqlite3.Connection, person_id: str) -> set[str]:
             if len(parsed) != 1 or idx >= len(parsed[0].fields):
                 continue
             cell = parsed[0].fields[idx]
-            if cell.value.strip() != person_id:
+            if cell.value.strip().casefold() != person_id.casefold():
                 continue
             raw = row["raw_text"]
             conn.execute(
