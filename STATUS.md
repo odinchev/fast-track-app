@@ -3,8 +3,8 @@
 Updated by the orchestrator after every milestone (CLAUDE.md, Compaction Protocol). No client data here.
 
 **Now (2026-12-15):** PR #3 round 4 (Oleg's 7-item review) DONE: 1cddfd9, CI green, summary comment posted, PR stays OPEN. CCRs on `main` (503c300: contracts 0.4.0, schema 2), #6 and #7 merged. DECISIONS.md D-73…D-79 + pointers in the old lines (26c6a85).
-**Integration (2026-12-15):** `feat/integration` merged round 4 + `main` (77dc52c). E2E on both packs: 0 failures (four accounts, per-account passwords, members isolated, D-74 drawer scope and D-77 role re-check checked live on the real pack). Real-pack DB and role file deleted after the run. PR #5 body updated.
-**Next:** Oleg reviews PR #3 and PR #5. Optional: build the Ask engine at start-up (first Ask pays about 4 s).
+**Now (2026-12-15, later):** PR #3 round 5 (Oleg's 11 items) DONE: 556ba1c, CI green, summary comment posted, PR OPEN. Round-5 CCRs on `main` (a673e3a, contracts 0.4.1: in-place schema 1->2 migration, roles.demo.yaml for the messy pack only, idle >= 5 min). D-80 + pointers (d9faae9). `feat/integration` re-merged (103f8cb); E2E: an erased schema-1 DB upgrades without `--rebuild` and stays erased; members fail closed on the real pack without a role file.
+**Open for Oleg:** (1) delete the real-pack DB the guard hook would not let the agent delete: scratchpad `e2e_r5_real.db` (+ `-wal`, `-shm`); (2) branch model going forward: PR-driven CCRs to `feat/integration` instead of `main`? (asked, not answered).
 **Earlier (2026-12-14 ~22:00Z):** PRs #1, #2 and #4 merged into `main`. PR #3 (`feat/auth-api`) left OPEN for Oleg. Draft PR #5 (`feat/integration` = `main` + `feat/auth-api`) runs end to end on both packs, has the Observability depth item, README and EVALS, and CI is green, including the live eval gate.
 **Next:** morning human tasks (TASKS.md). Optional follow-ups: re-measure owner accuracy/topic recall over repeated runs; judge labels for agreement and kappa.
 
