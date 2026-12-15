@@ -78,6 +78,14 @@ AC ids refer to SPEC §14. Branches and owned paths: CLAUDE.md "Ownership" and `
 - [x] Observability depth item (SPEC §19, D-49): `X-Trace-Id`, per-answer cost/latency in UI, `ops/alerts.yaml` + `python -m src.ops.alerts check`
 - [x] README.md, EVALS.md (on `feat/integration`)
 
+## Phase 4: integration bug hunt and PRD review (2026-12-15)
+- [x] Merge `main` (with PR #3) into `feat/integration`; fix/int-* branches registered in ownership.json
+- [x] Read-only bug hunt (Opus) and PRD compliance review (Opus) on `feat/integration`
+- [x] Fixes, each with a proving test, merged into `feat/integration`: #8 orchestrator (run.sh path, role-file README, D-83), #9 ai-evals (run measurements, attendee erasure lineage, derive CLI), #10 pipeline (messy exports + case-insensitive erasure subjects), #11/#12 harness
+- [x] Local + E2E + CI green; step-8 measurements on both packs (fresh DBs)
+- [x] Observability completed (#13, D-85): server-error rule over all requests
+- [ ] Known gaps that need a person (D-83): judge labels, outside tester, PLAN.md / AGENT_LOG.md / README "what works"
+
 ## Human Tasks for Oleg (Morning)
 1. [ ] Review and approve the open `feat/auth-api` PR on GitHub (it was left open on purpose, D-57). Leave your review comments in the PR.
 2. [ ] Verify the golden eval labels in `evals/` (`evals/golden/messy/` and `evals/golden/lumen/`): flip `status: draft` → `human_verified` where you agree, fix the rest, then re-run the gate.
@@ -91,5 +99,6 @@ AC ids refer to SPEC §14. Branches and owned paths: CLAUDE.md "Ownership" and `
 5. [ ] Policy question on erasure (C5): third-party free-text mentions stay, so on the real pack an erased person's full name remains in two company-document lines that name them. Confirm that company documents count as "other people's text", or ask for them to be redacted.
 6. [ ] Review draft PR #5 (`feat/integration`): the full app end to end, Observability, README and EVALS. Merge it after PR #3 is approved.
 8. [x] Delete the real-pack DB the guard hook would not let the agent delete: `e2e_r5_real.db`, `-wal`, `-shm` in the session scratchpad (path in STATUS.md / chat).
+10. [ ] Delete the step-8 real-pack DB `m8_lumen.db` (and any `-wal`/`-shm`) in the session scratchpad.
 9. [x] Branch model decided (D-81): changes an open PR needs land on `feat/integration`; it merges into `main` after approval.
 7. [ ] Machine housekeeping: git 2.28 is too old for pre-commit's pre-push stage (a native hook is used instead); upgrade it. C: has about 4 GB free; the uv and npm caches were moved to F:.

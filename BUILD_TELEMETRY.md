@@ -32,6 +32,10 @@ answers or numbers from the real pack; counts and durations only.
 | 2026-12-15 | auth-api-worker (Sonnet 5.5) | PR #3 round 4 part 2 (on contracts 0.4.0) | 14.8 min, 24 tool calls | 99k tokens | all 7 items done; 202 RBAC tests, 518 total; CI green; left open |
 | 2026-12-15 | auth-api-worker (Sonnet 5.5) | PR #3 round 5: Oleg's 11 items + merge of round-5 CCRs | 13.1 + 10.6 min, 24 tool calls | 145k tokens | 215 RBAC tests, 533 total; CI green; left open |
 | 2026-12-15 | auth-api-worker (Sonnet 5.5) | PR #3 round 6: Oleg's 2 fixes + reload-race follow-up | 10.8 + 9.2 min, 35 tool calls | 171k tokens | 225 RBAC tests, 543 total; CI green; left open |
+| 2026-12-15 | code reviewer (Opus 5.5, high) | integration bug hunt, read-only | n/a | n/a | 4 findings (1 medium, 3 low); RBAC/sessions/quotes/erasure clean |
+| 2026-12-15 | PRD reviewer (Opus 5.5, high) | PRD compliance + 42 mangled messy-pack variants, read-only | 9.6 min, 64 tool calls | 195k tokens | 5 core gaps (2 need a person), messy-data list |
+| 2026-12-15 | ai-evals-worker (Sonnet 5.5) | fix/int-ai: F1/F2/F4/F5 | 20.1 min, 35 tool calls | 120k tokens | PR #9, 4 tests, CI green, merged |
+| 2026-12-15 | pipeline-worker (Sonnet 5.5) | fix/int-pipeline: P1-P8 + erasure follow-up | 32.2 min, 53 tool calls | 130k tokens | PR #10, 24 tests, CI green, merged |
 
 ## Harness catches (bad output stopped before review)
 | When | Gate | What it caught | Fixed by |
@@ -79,6 +83,7 @@ answers or numbers from the real pack; counts and durations only.
 | 2026-12-15 | PR #6 feat/pipeline, PR #7 feat/ai-evals | green ×4 each | squash-merged 98d66d4, d18b60e |
 | 2026-12-15 | PR #3 round 5 (bddb667, 556ba1c) | green ×4 each | open for Oleg |
 | 2026-12-15 | PR #3 round 6 (57dc4fe, 372f17a); PR #5 3e380c3 | green ×4 each, live gate passed on PR #5 | open |
+| 2026-12-15 | PRs #8-#13 (integration fixes + Observability); PR #5 54b359c | green ×4 each | merged into feat/integration; PR #5 open |
 
 ## Model spend (product runs)
 | When | Pack | Stage | Cost USD | Wall time | Notes |
@@ -98,3 +103,5 @@ answers or numbers from the real pack; counts and durations only.
 | 2026-12-15 | real pack (local only) | E2E after round 4 (derive + smoke + D-74/D-77 live checks, Ask x3) | 0.104 + 0.044 Ask + 1 extra Ask | derive 83 s | 7 findings; 0 failed; DB + role file deleted after |
 | 2026-12-15 | synthetic messy | E2E after round 5 from an erased schema-1 DB (Ask x2) | 0.050 + 0.025 Ask | derive 39 s | upgraded in place, still erased; 0 failed |
 | 2026-12-15 | real pack (local only) | E2E after round 5, default roles (Ask x2) | 0.111 + Ask | derive 82 s | members refused (fail closed) as intended; DB deletion pending (hook) |
+| 2026-12-15 | synthetic messy | **Step 8**, fresh DB, run.sh + smoke | **0.0506** derive + 0.0283 Ask x2 | **first finding 52.6 s** after ingest start; derive 52.7 s | 21 calls, 6 findings, 0 quotes rejected; smoke 0 failed; Ask p95 9.9 s; re-derive kept the figures |
+| 2026-12-15 | real pack (local only) | **Step 8**, fresh DB, run.sh + smoke, default roles | **0.1049** derive + 0.0324 Ask x2 | **first finding 76.4 s** after ingest start; derive 76.4 s | 21 calls, 5 findings, 1 model quote rejected at derive; leadership checks pass, members 401 (fail closed); Ask 11.7 s server-side |

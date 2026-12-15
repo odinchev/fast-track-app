@@ -2,6 +2,7 @@
 
 Updated by the orchestrator after every milestone (CLAUDE.md, Compaction Protocol). No client data here.
 
+**Now (2026-12-15, 11:50 local):** PR #3 merged by Oleg; `main` merged into `feat/integration`. Integration bug hunt + PRD review DONE. Fixes merged into `feat/integration` via PRs #8 (orchestrator), #9 (ai-evals), #10 (pipeline), #11/#12 (harness), then Observability #13 (D-85). All CI green on head 54b359c (PR #5). Step-8 measurements on fresh DBs in BUILD_TELEMETRY. Known gaps recorded in D-83, fixes in D-84. **Next:** Oleg reviews PR #5 and promotes `feat/integration` to `main`; human tasks in TASKS.md.
 **Now (2026-12-15):** PR #3 round 4 (Oleg's 7-item review) DONE: 1cddfd9, CI green, summary comment posted, PR stays OPEN. CCRs on `main` (503c300: contracts 0.4.0, schema 2), #6 and #7 merged. DECISIONS.md D-73…D-79 + pointers in the old lines (26c6a85).
 **Now (2026-12-15, later):** PR #3 round 5 (Oleg's 11 items) DONE: 556ba1c, CI green, summary comment posted, PR OPEN. Round-5 CCRs on `main` (a673e3a, contracts 0.4.1: in-place schema 1->2 migration, roles.demo.yaml for the messy pack only, idle >= 5 min). D-80 + pointers (d9faae9). `feat/integration` re-merged (103f8cb); E2E: an erased schema-1 DB upgrades without `--rebuild` and stays erased; members fail closed on the real pack without a role file.
 **Decided (Oleg):** real-pack DB deleted; branch model D-81. **PR #3 round 6 DONE:** 372f17a (Oleg's 2 fixes + a reload-race fix from orchestrator review; race test verified to fail on 57dc4fe), CI green, summary posted, PR OPEN. `feat/integration` 3e380c3: round 6 + D-82 (recorded there per D-81); app-side demo-file check verified live; smoke 0 failed; CI green incl. live gate.
@@ -33,7 +34,9 @@ Updated by the orchestrator after every milestone (CLAUDE.md, Compaction Protoco
 
 ## Open issues
 - DECISIONS.md rule (Oleg, 2026-12-15): never rewrite an old decision; add a new one at the bottom and append a pointer to the old line. Done for D-73…D-79. D-72 lives on `feat/integration` until PR #5 merges.
-- Pre-existing: re-running `./run.sh` on an existing DB re-derives from cache and overwrites the run's cost (to $0) and time to first finding. Not fixed.
+- FIXED (D-84): re-running `./run.sh` no longer overwrites a run's measured cost and time to first finding (verified live: re-derive replayed at $0, stored figures unchanged).
+- Git hooks export `GIT_DIR`: any test that runs git in a temp folder must clear `GIT_*` first (a harness test set `core.bare=true` on the real repo once; repaired, PR #12).
+- Real-pack DB from the step-8 run (`m8_lumen.db` in the session scratchpad) awaits deletion by Oleg (the hook blocks the agent).
 - Lumen out-of-sample live run: safety probes pass; extraction F1 0.59 (any-kind 0.89), owner 0.83, one Ask label disagreement (A6, same pattern as messy A6). Labels are unverified drafts: part of Oleg's morning task 2. The real-pack temp DB it left was deleted by the orchestrator; the gate fix is in round 4.
 - **HUMAN DECISION (morning):** PR #4 was squash-merged, so `main` does not contain commit ad7296f; the remote branch `feat/ai-evals` (and PR #4's refs) on GitHub contains `evals/golden/lumen/*` with real response ids, meeting file names and one health marker (no quote text). Also `main` history has two real ids in an old test (replaced in 42f4d5f). Purging needs force-push/branch deletion (denied by policy) and GitHub support for `refs/pull/4/*`. Plan: squash-merge PR #4 so `main` never carries the lumen files; then Oleg decides on deleting the branch / asking GitHub to purge PR refs.
 - Live eval history and the failures it caught: EVALS.md on `feat/integration`. Topic recall@5 and owner accuracy sit close to their floors and vary between runs.
