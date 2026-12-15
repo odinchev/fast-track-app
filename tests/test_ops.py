@@ -35,6 +35,16 @@ def _ask(conn: sqlite3.Connection, n: int, status: str, latency_ms: int, at: str
     conn.commit()
 
 
+def _requests(conn: sqlite3.Connection, n: int, status_code: int, at: str) -> None:
+    for i in range(n):
+        conn.execute(
+            "INSERT INTO request_traces (request_id, started_at, method, route, status_code,"
+            " latency_ms) VALUES (?, ?, 'GET', '/api/findings', ?, 5)",
+            (f"{status_code}-{i}-{at}", at, status_code),
+        )
+    conn.commit()
+
+
 def _run(conn: sqlite3.Connection, cost: float) -> None:
     conn.execute(
         "INSERT INTO ingest_runs (run_id, pack_label, started_at, status, derive_status, cost_usd)"
@@ -79,6 +89,8 @@ def test_each_rule_pages(tele: sqlite3.Connection) -> None:
     _ask(tele, 18, "answered", 2_000, now)
     _ask(tele, 2, "error", 25_000, now)  # 10 % errors, p95 above 20 s
     _ask(tele, 50, "rate_limited", 0, now)  # never a latency or error sample
+    _requests(tele, 18, 200, now)
+    _requests(tele, 2, 500, now)  # 10 % server errors across all routes
     tele.execute(
         "INSERT INTO quote_rejections (request_id, rejected_at, route, count)"
         " VALUES ('t', ?, '/api/findings', 1)",
@@ -87,10 +99,23 @@ def test_each_rule_pages(tele: sqlite3.Connection) -> None:
     tele.commit()
     assert _paging(tele) == {
         "quote_verification_failed",
+        "error_rate",
         "ask_error_rate",
         "ask_latency_p95",
         "run_cost",
     }
+
+
+def test_error_rate_counts_only_server_errors_in_the_window(tele: sqlite3.Connection) -> None:
+    now = utc_now_iso()
+    old = datetime.now(UTC) - timedelta(minutes=16)
+    _requests(tele, 95, 200, now)
+    _requests(tele, 40, 403, now)  # refusals are the server working, not failing
+    _requests(tele, 5, 503, now)
+    _requests(tele, 50, 500, f"{old:%Y-%m-%dT%H:%M:%S}.000Z")  # outside the 15 minutes
+    assert "error_rate" not in _paging(tele)  # 5 of 140 is under 5 %
+    _requests(tele, 3, 500, now)
+    assert "error_rate" in _paging(tele)  # 8 of 143 is over 5 %
 
 
 def test_old_events_fall_out_of_the_window(tele: sqlite3.Connection) -> None:
