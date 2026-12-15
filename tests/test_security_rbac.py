@@ -1487,16 +1487,17 @@ def test_the_fifth_concurrent_ask_gets_503_busy(make_stack: StackFactory) -> Non
     stack.app.state.engine_timeout = 30
     results: list[int] = []
 
-    def fire() -> None:
-        client = stack.as_role(Role.CEO)
+    def fire(client: TestClient) -> None:
         results.append(post_ask(client).status_code)
 
-    threads = [threading.Thread(target=fire) for _ in range(4)]
+    clients = [stack.as_role(Role.CEO) for _ in range(4)]  # sessions made before the threads run
+    fifth_client = stack.as_role(Role.COACH)
+    threads = [threading.Thread(target=fire, args=(c,)) for c in clients]
     for t in threads:
         t.start()
     for _ in range(4):
         assert running.acquire(timeout=10)  # four engines are really running
-    fifth = post_ask(stack.as_role(Role.COACH))
+    fifth = post_ask(fifth_client)
     assert fifth.status_code == 503 and fifth.json() == {"error": "busy"}
     assert fifth.headers["retry-after"]
     release.set()
