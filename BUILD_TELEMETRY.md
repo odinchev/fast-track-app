@@ -29,6 +29,7 @@ answers or numbers from the real pack; counts and durations only.
 | 2026-12-15 | auth-api-worker (Sonnet 5.5) | PR #3 round 4 part 1: Oleg's review 2 (7 items) | 17.8 min, 25 tool calls | 42k tokens | 3 items done, 4 partial/blocked on 5 CCRs; 187 RBAC tests; CI green |
 | 2026-12-15 | pipeline-worker (Sonnet 5.5) | #6 refuse a DB at another schema version | 7.1 min, 9 tool calls | 316k tokens (cumulative) | 313 tests; CI green; squash-merged 98d66d4 |
 | 2026-12-15 | ai-evals-worker (Sonnet 5.5) | #7 Ask engine cancel signal | 7.6 min, 14 tool calls | 362k tokens (cumulative) | 3 tests; CI green; squash-merged d18b60e |
+| 2026-12-15 | auth-api-worker (Sonnet 5.5) | PR #3 round 4 part 2 (on contracts 0.4.0) | 14.8 min, 24 tool calls | 99k tokens | all 7 items done; 202 RBAC tests, 518 total; CI green; left open |
 
 ## Harness catches (bad output stopped before review)
 | When | Gate | What it caught | Fixed by |
@@ -69,6 +70,7 @@ answers or numbers from the real pack; counts and durations only.
 | 2026-12-14 | PR #5 feat/integration (draft) | green, incl. live gate | open (draft) |
 | 2026-12-15 | PR #3 feat/auth-api round 3 | green ×4 | open for re-review |
 | 2026-12-15 | PR #3 round 4 part 1 | green ×4 | open |
+| 2026-12-15 | PR #3 round 4 part 2 (1cddfd9) | green ×4 | open for Oleg |
 | 2026-12-15 | PR #6 feat/pipeline, PR #7 feat/ai-evals | green ×4 each | squash-merged 98d66d4, d18b60e |
 
 ## Model spend (product runs)
