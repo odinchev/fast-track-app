@@ -8,13 +8,14 @@ Format::
       member1@example.com: {role: team_member, person_id: K-12}
 
 Every `team_member` entry MUST carry its own `person_id`, and no two entries may share one, so two
-team members can never see the same person's answers. The committed file uses only ids of the
-synthetic pack (`tests/packs/messy`); for a real pack, point `FT_ROLE_MAP` at a file outside the
-repository.
+team members can never see the same person's answers. The default file has NO team
+members; `config/roles.demo.yaml` (ids of the synthetic pack `tests/packs/messy` only) is for
+that pack; for a real pack point `FT_ROLE_MAP` at a file outside the repository.
 
 The file is re-read when its modification time changes (`RoleDirectory`), so removing an e-mail or
-changing a role takes effect without a restart. A file that becomes unreadable keeps the last good
-map and is reported (class name only); start-up with a bad file refuses to run.
+changing a role takes effect without a restart. A file that becomes unreadable, invalid or
+deleted switches to an EMPTY map (fail closed: every session ends, every login is refused) and is
+reported (class name only); a later fix reloads normally. Start-up with a bad file refuses to run.
 """
 
 from __future__ import annotations
@@ -131,7 +132,11 @@ class RoleDirectory:
             self._stamp = stamp
             try:
                 self._mapping = load_role_map(self._path)
-            except RoleMapError as exc:  # keep the last good map; say so without the content
+            except RoleMapError as exc:
+                # FAIL CLOSED: a file that no longer parses (or is gone) must not keep a user you
+                # just removed signed in. An empty map: live sessions get 401 on their next
+                # request and logins get 403 until the file is fixed (the next edit reloads).
+                self._mapping = {}
                 from src.api.middleware import emit
 
                 emit(

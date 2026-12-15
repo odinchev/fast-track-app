@@ -22,7 +22,11 @@ class Database:
         self._lock = threading.Lock()
 
     def connect(self) -> sqlite3.Connection:
+        # The lock is held through the FIRST connect (WAL switch + schema), so concurrent first
+        # requests cannot race to switch the journal mode ("database is locked").
         with self._lock:
-            first = not self._ready
-            self._ready = True
-        return open_db(self._path, apply_schema=first, check_same_thread=False)
+            if not self._ready:
+                conn = open_db(self._path, apply_schema=True, check_same_thread=False)
+                self._ready = True
+                return conn
+        return open_db(self._path, apply_schema=False, check_same_thread=False)

@@ -1,4 +1,4 @@
-"""In-memory sliding-window rate limiter, keyed by an opaque string (the session hash)."""
+"""In-memory sliding-window rate limiter, keyed by an opaque string. PER PROCESS (single worker)."""
 
 from __future__ import annotations
 

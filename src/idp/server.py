@@ -52,6 +52,7 @@ ID_TOKEN_TTL_SECONDS = 300
 CSRF_COOKIE = "ft_idp_csrf"
 MAX_FAILED_PER_ACCOUNT = 5  # failures per (client, account) per minute before that pair locks
 MAX_FAILED_PER_CLIENT = 30  # failures per client address per minute, across all accounts
+MAX_FAILED_GLOBAL = 300  # backstop for a distributed guesser: all failures, all clients, per minute
 LOCK_BASE_SECONDS = 30  # first lock; doubles with every further lock, capped
 LOCK_MAX_SECONDS = 300
 
@@ -201,6 +202,7 @@ def create_idp(
         return (
             locked_until.get(f"{client}|{account}", 0.0) > now
             or locked_until.get(f"{client}|*", 0.0) > now
+            or locked_until.get("*|*", 0.0) > now
         )
 
     def hit(key: str, limit: int, now: float, *, backoff: bool) -> None:
@@ -218,11 +220,14 @@ def create_idp(
     def register_failure(client: str, account: str, now: float) -> None:
         """Failures are counted per (client address, account), plus a ceiling per client.
 
-        Nothing is global and nothing is per account alone: a flood from one address can lock only
-        that address, never the real user signing in from somewhere else (no lockout DoS).
+        Nothing is per account alone: a flood from one address locks only that address, never
+        the real user signing in from elsewhere (no lockout DoS). The one global ceiling (300
+        failures/min) is a high backstop against a distributed guesser. Behind a reverse proxy, set
+        FT_TRUST_FORWARDED_FOR=true, otherwise every user shares the proxy's single address.
         """
         hit(f"{client}|{account}", MAX_FAILED_PER_ACCOUNT, now, backoff=True)
         hit(f"{client}|*", MAX_FAILED_PER_CLIENT, now, backoff=False)
+        hit("*|*", MAX_FAILED_GLOBAL, now, backoff=False)  # high backstop, not the first line
         if len(failures) > 2048:  # bound memory: forget idle, unlocked keys
             for name in [k for k, d in failures.items() if not d or d[-1] <= now - 60]:
                 if locked_until.get(name, 0.0) <= now:
