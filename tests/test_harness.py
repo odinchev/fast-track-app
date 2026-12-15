@@ -378,7 +378,7 @@ def test_no_docker_or_dex_anywhere() -> None:
 
 def test_branch_map_covers_every_worker() -> None:
     assert set(OWNERSHIP.branches.values()) == set(OWNERSHIP.workers)
-    assert all(b.startswith("feat/") for b in OWNERSHIP.branches)
+    assert all(b.startswith(("feat/", "fix/int-")) for b in OWNERSHIP.branches)
 
 
 def test_check_ownership_skips_orchestrator_branches(capsys: pytest.CaptureFixture[str]) -> None:
