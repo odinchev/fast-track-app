@@ -53,7 +53,8 @@ Sign in with one of four demo accounts:
 Roles come from a role file. Each team member entry names that member's own person, and no two
 members share one (D-73). The default `config/roles.yaml` maps no team members, so member logins
 are off. `config/roles.demo.yaml` maps the two demo members to people of the synthetic pack, and
-`run.sh` uses it only for `tests/packs/messy` (it refuses it for any other pack). For member
+`run.sh` uses it only for `tests/packs/messy`, and the app refuses to start with it on any
+other pack's database, however it is set (D-82). For member
 logins on a real pack, write a role file outside the repository (never commit real person ids)
 and point `FT_ROLE_MAP` at it; a member whose person is not in the pack gets no session (D-80).
 Editing the role file takes effect on the next request, without a restart; a role file that

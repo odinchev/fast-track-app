@@ -135,7 +135,7 @@ Never rewrite or renumber a decision. To change one, add a new decision at the b
 
 ## D-77 · Sessions follow access changes (updates D-31 and D-32)
 **Context.** A role was fixed at login for the whole 8-hour session. Removing an e-mail from the role file needed a restart and still left live sessions working, and there was no idle timeout.
-**Decision.** The role file is re-read when it changes (a malformed edit keeps the last good map and logs only the error class). Every request re-checks the session's role and person against the current file; on a mismatch or removal the session is deleted and the request gets 401. Sessions end after 30 minutes idle (`FT_SESSION_IDLE_MINUTES`; the last-seen time is written at most once a minute) or 8 hours in total. For the re-check the session stores an HMAC of the e-mail keyed with `FT_SESSION_SECRET` (schema 2), never the e-mail itself. → *Updated by D-80 (a role file that fails to load closes every session; session secret required; idle minimum 5 min).*
+**Decision.** The role file is re-read when it changes (a malformed edit keeps the last good map and logs only the error class). Every request re-checks the session's role and person against the current file; on a mismatch or removal the session is deleted and the request gets 401. Sessions end after 30 minutes idle (`FT_SESSION_IDLE_MINUTES`; the last-seen time is written at most once a minute) or 8 hours in total. For the re-check the session stores an HMAC of the e-mail keyed with `FT_SESSION_SECRET` (schema 2), never the e-mail itself. → *Updated by D-80 (a role file that fails to load closes every session; session secret required; idle minimum 5 min).* → *Reload made fail-closed on every error and race-free by D-82.*
 **Note.** run.sh sets `FT_SESSION_SECRET` per boot. Several server processes must share it, or each one rejects the others' sessions.
 
 ## D-78 · Ask limits follow the user, and a timed-out Ask stops spending (updates D-39)
@@ -154,7 +154,7 @@ Never rewrite or renumber a decision. To change one, add a new decision at the b
 - **Role reload (updates D-77).** A role file that stopped parsing kept the last good map, so a user just removed kept access.
 - **Throttling behind a proxy (updates D-76).** The leftmost `X-Forwarded-For` entry, which the client writes, was trusted, and the IdP had no global ceiling left.
 - **Sessions and Ask (updates D-77, D-78).** Each process made its own session key when none was set, so sessions failed on every other process. The idle limit could be shorter than the one-minute refresh of the last-seen time. A cancelled request could skip setting the cancel signal or leak an engine slot.
-**Decision.**
+**Decision.** → *Updated by D-82 (reload fails closed on any error; the app itself enforces the demo-file rule).*
 - `config/roles.yaml` maps no team members. `config/roles.demo.yaml` maps the demo members to synthetic people, and `run.sh` uses it only for `tests/packs/messy` and refuses it for any other pack. Member logins on another pack need a role file outside the repository.
 - `contracts.open_db` upgrades a schema-1 database in place, in one transaction: it drops the disposable sessions table, applies the schema and bumps the version. An unknown version is refused before anything is written.
 - A role file that fails to load becomes an empty map: every session gets 401 and every login 403 until the file is fixed.
@@ -171,3 +171,15 @@ Never rewrite or renumber a decision. To change one, add a new decision at the b
 - From now on, contract and schema changes, and other changes requested because of an open PR, land on `feat/integration`.
 - Work that does not depend on the open PR may still go straight to `main`.
 - What already landed on `main` stays: it is tested and green, and rewriting history needs a force push, which is denied.
+
+## D-82 · The role file fails closed on every error, and the app enforces the demo-file rule (updates D-77, D-80)
+**Context.** Oleg's review of round 5 found two gaps in D-80.
+- A role file re-saved in another encoding raised an error that the reload didn't catch, and every later request used the old map, so a removed user kept access.
+- The demo-file rule lived only in `run.sh`, so `FT_ROLE_MAP` set in `.env`, or uvicorn started directly, loaded the demo person ids on any pack.
+
+The first fix for the reload then emptied the map before loading. A request on another thread during an ordinary edit could see no users and lose its session (orchestrator review).
+**Decision.**
+- **Reload.** It loads first and publishes after, inside the lock. Any exception publishes an empty map and logs only the error class. A reader during a reload sees the old map or the new one, never an empty or half-loaded one.
+- **Demo-file check.** `create_app` refuses to start when the role file is the demo file, by name or by resolved path, unless the database's stored pack path hash equals the pipeline's hash of `tests/packs/messy`. The check in `run.sh` stays as the earlier, friendlier error.
+**Limit.** The check compares the pack's location, not its content: a different pack placed at `tests/packs/messy` itself would pass.
+**Branch (D-81).** This decision is recorded on `feat/integration`, because its code is in the open PR #3.
