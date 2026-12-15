@@ -34,6 +34,16 @@ def build_database(pack: Path, target: Path) -> IngestSummary:
     return summary
 
 
+def schema_matches(db_path: Path) -> bool:
+    """True when the file is a database of the current schema version. Read-only: the schema
+    is never applied. A file that is not such a database counts as a mismatch (fail closed)."""
+    try:
+        open_db(db_path, apply_schema=False).close()
+    except (sqlite3.DatabaseError, RuntimeError):
+        return False
+    return True
+
+
 def _stored_pack(db_path: Path) -> tuple[str, str] | None:
     """(fingerprint, path hash) of a completed ingest held by the database, if any."""
     if not db_path.is_file():
@@ -61,6 +71,13 @@ def _stored_pack(db_path: Path) -> tuple[str, str] | None:
 def ingest(pack: Path, db_path: Path, *, rebuild: bool) -> IngestOutcome:
     if not pack.is_dir():
         return IngestOutcome(EXIT_USAGE, {"status": "error", "error": "pack_not_a_directory"})
+    if db_path.exists() and not rebuild and not schema_matches(db_path):
+        # An older database may hold an erasure: rebuilding it from the pack would bring the
+        # erased person back (D-29). Only an explicit --rebuild may do that.
+        return IngestOutcome(
+            EXIT_USAGE,
+            {"status": "error", "error": "database_schema_changed", "hint": "use --rebuild"},
+        )
     stored = _stored_pack(db_path)
     if stored is not None and not rebuild:
         fingerprint, path_hash = pack_fingerprint(pack)
