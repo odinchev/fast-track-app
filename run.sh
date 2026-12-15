@@ -66,6 +66,6 @@ echo "==> App on http://localhost:8000"
 uv run --no-sync uvicorn src.api.app:app --host 127.0.0.1 --port 8000 --no-access-log &
 PIDS="$PIDS $!"
 
-echo "Logins: ceo@example.com, coach@example.com, member@example.com"
-echo "(the demo password is printed once by the OIDC provider above). Ctrl-C to stop."
+echo "Logins: ceo@example.com, coach@example.com, member1@example.com, member2@example.com"
+echo "(each account's own password is printed once by the OIDC provider above). Ctrl-C to stop."
 wait

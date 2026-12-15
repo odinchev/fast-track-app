@@ -12,6 +12,7 @@ import hashlib
 import logging
 import re
 import sqlite3
+import threading
 import time
 from dataclasses import dataclass
 from typing import Any
@@ -129,6 +130,15 @@ class _Stats:
 ASK_DEADLINE_S = 30.0  # wall clock for one answer; ends with status error
 
 
+class Cancelled(Exception):  # noqa: N818  # logged by class name only
+    """The API abandoned the request (its timeout fired): stop spending."""
+
+
+def _check_cancel(cancel: threading.Event | None) -> None:
+    if cancel is not None and cancel.is_set():
+        raise Cancelled
+
+
 class Engine:
     """`contracts.AskEngine` implementation."""
 
@@ -150,14 +160,19 @@ class Engine:
         principal: Principal,
         *,
         request_id: str,
+        cancel: threading.Event | None = None,
     ) -> AskAnswer:
+        """`cancel`: set by the API when the request times out. It is checked before every model
+        call and tool step; once set, no further call is made and the answer is status error."""
         started = time.monotonic()
         if principal.role not in EVIDENCE_ROLES:
             return self._plain(request_id, AskStatus.REFUSED, MSG_NOT_PERMITTED, started)
         spans_read: dict[str, SpanRow] = {}
         stats = _Stats()
         try:
-            result = self._run(conn, request, principal, request_id, started, spans_read, stats)
+            result = self._run(
+                conn, request, principal, request_id, started, spans_read, stats, cancel
+            )
         except Exception as exc:  # noqa: BLE001  # the engine never raises (contracts.AskEngine)
             self._trace_error(request_id, type(exc).__name__)
             result = self._plain(
@@ -182,7 +197,9 @@ class Engine:
         started: float,
         spans_read: dict[str, SpanRow],
         stats: _Stats,
+        cancel: threading.Event | None = None,
     ) -> AskAnswer:
+        _check_cancel(cancel)
         role = principal.role.value
         cache_key = ask_cache_key(request.question, role, corpus_version(conn))
         if self.settings.llm_cache:
@@ -206,6 +223,7 @@ class Engine:
         failure: AskStatus | None = None
         message = MSG_ERROR
         for step in range(1, ASK_MAX_STEPS + 1):
+            _check_cancel(cancel)
             remaining = ASK_DEADLINE_S - (time.monotonic() - started)
             if remaining <= 0:
                 failure, message = AskStatus.ERROR, MSG_ERROR
@@ -243,7 +261,7 @@ class Engine:
             if raw.tool_calls and not is_final:
                 messages.append({"role": "assistant", "content": raw.content})
                 messages.append(
-                    {"role": "user", "content": self._tool_results(tools, raw.tool_calls)}
+                    {"role": "user", "content": self._tool_results(tools, raw.tool_calls, cancel)}
                 )
                 continue
             if isinstance(parsed, AskFinalOut):
@@ -263,9 +281,12 @@ class Engine:
             )
         return self._finish(conn, final, book, request_id, started, stats, client, cache_key, role)
 
-    def _tool_results(self, tools: AskTools, calls: Any) -> list[dict[str, Any]]:
+    def _tool_results(
+        self, tools: AskTools, calls: Any, cancel: threading.Event | None = None
+    ) -> list[dict[str, Any]]:
         results: list[dict[str, Any]] = []
         for call in list(calls)[:MAX_TOOL_CALLS_PER_STEP]:
+            _check_cancel(cancel)
             try:
                 if call.name not in TOOL_NAMES:
                     raise ToolError("unknown tool")

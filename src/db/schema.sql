@@ -31,7 +31,7 @@ CREATE TABLE IF NOT EXISTS schema_meta (
   key   TEXT PRIMARY KEY,
   value TEXT NOT NULL
 ) STRICT;
-INSERT INTO schema_meta (key, value) VALUES ('schema_version', '1')
+INSERT INTO schema_meta (key, value) VALUES ('schema_version', '2')
   ON CONFLICT (key) DO NOTHING;
 
 -- ============================================================ ops / telemetry
@@ -442,10 +442,31 @@ CREATE TABLE IF NOT EXISTS sessions (
   session_hash TEXT PRIMARY KEY,                        -- sha256 of the random cookie value
   role         TEXT NOT NULL CHECK (role IN ('ceo','coach','team_member')),
   person_id    TEXT REFERENCES people (person_id) ON DELETE CASCADE,  -- team_member only
+  -- hex HMAC-SHA256 of the lower-cased verified e-mail, keyed with FT_SESSION_SECRET (never the
+  -- e-mail itself): per-user Ask limits and the per-request role re-check (schema 2, D-73)
+  email_hash   TEXT NOT NULL CHECK (length(email_hash) = 64),
   created_at   TEXT NOT NULL,
-  expires_at   TEXT NOT NULL,
+  expires_at   TEXT NOT NULL,                           -- absolute limit (FT_SESSION_TTL_MINUTES)
+  last_seen_at TEXT NOT NULL,                           -- idle limit (FT_SESSION_IDLE_MINUTES)
   CHECK ((role = 'team_member') = (person_id IS NOT NULL))
 ) STRICT;
+
+-- D-67 → D-74: survey spans this session was served as evidence (Ask citations), so the source
+-- drawer may open them. In the DB, not in process memory: works with several workers, goes with
+-- the session (logout, expiry) and with the span (erasure). At most 2,000 spans per session:
+-- further inserts are silently ignored, so one session cannot grow the table without bound.
+CREATE TABLE IF NOT EXISTS session_spans (
+  session_hash TEXT NOT NULL REFERENCES sessions (session_hash) ON DELETE CASCADE,
+  span_id      TEXT NOT NULL REFERENCES spans (span_id) ON DELETE CASCADE,
+  PRIMARY KEY (session_hash, span_id)
+) STRICT, WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS ix_session_spans_span ON session_spans (span_id);
+
+CREATE TRIGGER IF NOT EXISTS trg_session_spans_cap BEFORE INSERT ON session_spans
+WHEN (SELECT COUNT(*) FROM session_spans WHERE session_hash = new.session_hash) >= 2000
+BEGIN
+  SELECT RAISE(IGNORE);
+END;
 
 -- ============================================================ triggers: lineage nodes + structural edges
 

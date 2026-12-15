@@ -61,6 +61,10 @@ _REFERENCE_CHECKS = (
 )
 
 
+class SchemaChangedError(RuntimeError):
+    """The database is not at the current schema version: nothing is touched."""
+
+
 class UnknownPersonError(LookupError):
     """No people row and no raw record belongs to the requested person id."""
 
@@ -212,7 +216,10 @@ def _bytes_of(db_path: Path) -> bytes:
 
 
 def erase_person(db_path: Path, person_id: str) -> ErasureResult:
-    conn = open_db(db_path)
+    try:
+        conn = open_db(db_path, apply_schema=False)  # never alter an old database's schema
+    except (sqlite3.DatabaseError, RuntimeError) as exc:
+        raise SchemaChangedError from exc
     try:
         conn.execute("BEGIN IMMEDIATE")  # no writer can slip in between closure and delete
         row = conn.execute(

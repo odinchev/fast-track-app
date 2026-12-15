@@ -78,6 +78,10 @@ def _cmd_erase(args: argparse.Namespace) -> int:
             return runner.EXIT_USAGE
     try:
         result = erase.erase_person(db_path, args.person_id)
+    except erase.SchemaChangedError:
+        _emit({"status": "error", "error": "database_schema_changed"})
+        _trace("erasure", "schema_changed", started)
+        return runner.EXIT_USAGE
     except erase.UnknownPersonError:
         _emit({"status": "error", "error": "unknown_person"})
         _trace("erasure", "unknown_person", started)
