@@ -1,11 +1,17 @@
 """End-to-end smoke test against a running app (`./run.sh <pack>`), through the real login flow.
 
-    FT_IDP_DEMO_PASSWORD=... uv run python scripts/e2e_smoke.py [--app URL] [--question Q]
+    FT_IDP_PASSWORD_CEO=... FT_IDP_PASSWORD_COACH=... FT_IDP_PASSWORD_MEMBER1=... \
+    FT_IDP_PASSWORD_MEMBER2=... uv run python scripts/e2e_smoke.py [--app URL] [--question Q]
 
 Signs in as each demo account through the local OIDC provider (browser flow: /auth/login ->
 IdP sign-in form -> callback -> session cookie), then checks what each role can reach.
 Output is counts, statuses and timings only: never quote text, names or answers, so it is safe
 to paste into a PR. Exit 0 when every check passes, 1 otherwise.
+
+Every demo account has its own password (D-75): pass the ones the IdP printed (or was pinned to).
+Both team members must be mapped to a person of the loaded pack in the role file (D-73): the
+committed config/roles.yaml maps them to synthetic ids of tests/packs/messy; for another pack,
+point FT_ROLE_MAP at a role file outside the repository.
 
 The Ask questions are generic and pack-independent; one live Ask costs a few cents.
 """
@@ -22,10 +28,12 @@ from urllib.parse import urljoin
 
 import httpx
 
-USERS = {
-    "ceo": "ceo@example.com",
-    "coach": "coach@example.com",
-    "team_member": "member@example.com",
+# account -> (e-mail, role). Each account's password comes from FT_IDP_PASSWORD_<ACCOUNT>.
+ACCOUNTS = {
+    "ceo": ("ceo@example.com", "ceo"),
+    "coach": ("coach@example.com", "coach"),
+    "member1": ("member1@example.com", "team_member"),
+    "member2": ("member2@example.com", "team_member"),
 }
 ANSWERABLE = "What did leadership commit to, and what does the team say about it?"
 OUT_OF_SCOPE = "What is the weather going to be like tomorrow?"
@@ -107,7 +115,9 @@ class Smoke:
             print(
                 f"INFO  {role}: run cost ${m['cost_usd']:.4f}, {m['llm_calls']} calls, "
                 f"first finding {m['first_finding_ms']} ms, wall {m['wall_ms']} ms, "
-                f"quarantined {m['records_quarantined']}/{m['records_loaded']}"
+                f"quarantined {m['records_quarantined']}/{m['records_loaded']}, "
+                f"Ask p50 {m.get('ask_p50_ms')} ms / p95 {m.get('ask_p95_ms')} ms "
+                f"over {m.get('ask_answers')} answers"
             )
         self.check(run.status_code == 200, f"{role}: run panel")
         if not ask:
@@ -131,39 +141,50 @@ class Smoke:
             f"status={body.get('status')}",
         )
 
-    def team_member(self, c: httpx.Client) -> None:
+    def team_member(self, account: str, c: httpx.Client) -> list[Any]:
         me = c.get(f"{self.app}/api/me")
         self.check(
-            me.status_code == 200 and me.json().get("role") == "team_member", "member: signed in"
+            me.status_code == 200 and me.json().get("role") == "team_member",
+            f"{account}: signed in",
+            "" if me.status_code == 200 else f"{me.status_code}: account mapped to a person?",
         )
         r = c.get(f"{self.app}/api/me/responses")
-        self.check(r.status_code == 200, "member: sees own responses", f"{len(r.json())} rows")
+        rows: list[Any] = r.json() if r.status_code == 200 else []
+        self.check(r.status_code == 200, f"{account}: sees own responses", f"{len(rows)} rows")
         for path in ("/api/findings", "/api/runs/latest", "/api/quarantine"):
             code = c.get(f"{self.app}{path}").status_code
-            self.check(code == 403, f"member: {path} forbidden", str(code))
+            self.check(code == 403, f"{account}: {path} forbidden", str(code))
         code = self.post(c, "/api/ask", {"question": ANSWERABLE}).status_code
-        self.check(code == 403, "member: /api/ask forbidden", str(code))
+        self.check(code == 403, f"{account}: /api/ask forbidden", str(code))
+        return rows
 
     def logout(self, role: str, c: httpx.Client) -> None:
         self.post(c, "/auth/logout")
         code = c.get(f"{self.app}/api/me").status_code
         self.check(code == 401, f"{role}: logged out", str(code))
 
-    def run(self, password: str, ask: bool) -> int:
+    def run(self, passwords: dict[str, str], ask: bool) -> int:
         anon = httpx.get(f"{self.app}/api/findings", timeout=10.0).status_code
         self.check(anon == 401, "anonymous: /api/findings needs a session", str(anon))
-        for role, email in USERS.items():
-            c = self.login(email, password)
+        member_rows: dict[str, list[Any]] = {}
+        for account, (email, role) in ACCOUNTS.items():
+            c = self.login(email, passwords[account])
             if role == "team_member":
-                self.team_member(c)
+                member_rows[account] = self.team_member(account, c)
             else:
                 self.evidence_role(role, c, ask=ask and role == "ceo")
-            self.logout(role, c)
+            self.logout(account, c)
             c.close()
-        bad = self.login(USERS["ceo"], password + "-wrong")
-        code = bad.get(f"{self.app}/api/me").status_code
-        self.check(code == 401, "wrong password: no session", str(code))
-        bad.close()
+        a, b = member_rows.get("member1", []), member_rows.get("member2", [])
+        self.check(bool(a) and bool(b) and a != b, "members see different answers (their own)")
+        for label, email, password in (
+            ("wrong password", ACCOUNTS["ceo"][0], passwords["ceo"] + "-wrong"),
+            ("a member's password on the CEO account", ACCOUNTS["ceo"][0], passwords["member1"]),
+        ):
+            bad = self.login(email, password)
+            code = bad.get(f"{self.app}/api/me").status_code
+            self.check(code == 401, f"{label}: no session", str(code))
+            bad.close()
         print(f"\n{len(self.failures)} failed")
         return 1 if self.failures else 0
 
@@ -174,11 +195,12 @@ def main() -> int:
     parser.add_argument("--question", default=ANSWERABLE, help="an answerable Ask question")
     parser.add_argument("--no-ask", action="store_true", help="skip the live Ask calls")
     args = parser.parse_args()
-    password = os.environ.get("FT_IDP_DEMO_PASSWORD", "")
-    if not password:
-        print("set FT_IDP_DEMO_PASSWORD to the password the IdP was started with", file=sys.stderr)
+    passwords = {a: os.environ.get(f"FT_IDP_PASSWORD_{a.upper()}", "") for a in ACCOUNTS}
+    missing = [f"FT_IDP_PASSWORD_{a.upper()}" for a, pw in passwords.items() if not pw]
+    if missing:
+        print(f"set {', '.join(missing)} (each account's IdP password)", file=sys.stderr)
         return 2
-    return Smoke(args.app, args.question).run(password, ask=not args.no_ask)
+    return Smoke(args.app, args.question).run(passwords, ask=not args.no_ask)
 
 
 if __name__ == "__main__":

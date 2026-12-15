@@ -1911,8 +1911,10 @@ def test_p9_session_row_of_the_erased_person_goes(erasable: tuple[Path, dict[str
     db_path, _ = erasable
     conn = open_db(db_path)
     conn.execute(
-        "INSERT INTO sessions (session_hash, role, person_id, created_at, expires_at)"
-        " VALUES ('h1', 'team_member', 'K-06', '2026-01-01T00:00:00.000Z', '2026-01-02T00:00:00.000Z')"  # noqa: E501
+        "INSERT INTO sessions (session_hash, role, person_id, email_hash, created_at,"
+        " expires_at, last_seen_at) VALUES ('h1', 'team_member', 'K-06', ?,"
+        " '2026-01-01T00:00:00.000Z', '2026-01-02T00:00:00.000Z', '2026-01-01T00:00:00.000Z')",
+        ("0" * 64,),
     )
     conn.commit()
     conn.close()
