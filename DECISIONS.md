@@ -183,3 +183,23 @@ The first fix for the reload then emptied the map before loading. A request on a
 - **Demo-file check.** `create_app` refuses to start when the role file is the demo file, by name or by resolved path, unless the database's stored pack path hash equals the pipeline's hash of `tests/packs/messy`. The check in `run.sh` stays as the earlier, friendlier error.
 **Limit.** The check compares the pack's location, not its content: a different pack placed at `tests/packs/messy` itself would pass.
 **Branch (D-81).** This decision is recorded on `feat/integration`, because its code is in the open PR #3.
+
+## D-83 · Known gaps after the integration bug hunt and PRD review (2026-12-15)
+**Context.** Before the submission, a read-only bug hunt and a PRD compliance review ran on `feat/integration`. Gaps in the 7 core items with a code fix went to `fix/int-*` branches (D-84). The gaps below are recorded, not fixed: each needs a person, or falls outside the 7 core items.
+**Need a person (core items).**
+- **Evals (Core 6).** Every golden label is still `draft`, and `evals/golden/messy/judge.yaml` has no items, so the gate reports judge agreement and κ as skipped. Measuring them needs human labels of judge verdicts, passing and failing ones. Once those exist, agreement and κ should move out of the gate's optional list. Until then, SPEC §14 E3 is not met.
+- **Design (Core 7).** No one outside the team has used the UI for five minutes yet. `DESIGN.md` records only an internal critique.
+**Hand-in files.** `PLAN.md` and `AGENT_LOG.md` are still templates, and the README has no "what works / what does not / what we would not trust yet" section.
+**Messy data not handled yet (beyond the D-84 fixes).**
+- Numeric meeting dates are not parsed, and without a dated file name the meeting is quarantined.
+- Meeting header keys other than `MEETING` are not accepted.
+- A capitalised `Meetings/` folder, Markdown meeting notes, subfolders of `docs/`, and `.pdf` or `.docx` documents are classed `file.unknown_kind`.
+- Nothing stops derive when one side has no spans: Broken Links is then empty, with no message.
+- External-document detection uses the file name and the first lines. A vendor document without those cues would count as leadership evidence.
+- Derive batches answers by count, not size. One very large answer or document can exceed a call's context, and that content is then lost to an error.
+**Operations.**
+- A second pack on an existing database stops `run.sh` (exit 2). `--rebuild` is required.
+- Time to first finding equals the derive wall time, because findings are published together at the end.
+- Owner accuracy and topic recall@5 sit near their floors and vary between runs (EVALS.md).
+- Erasure leaves other people's free-text mentions of the erased person (TASKS.md item 5, policy open).
+- Old remote branches and PR refs may still hold real-pack identifiers (TASKS.md item 4, needs a human decision).
