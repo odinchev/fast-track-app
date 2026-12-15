@@ -2,7 +2,10 @@
 
 Updated by the orchestrator after every milestone (CLAUDE.md, Compaction Protocol). No client data here.
 
-**Now (2026-12-14 ~22:00Z):** PRs #1, #2 and #4 merged into `main`. PR #3 (`feat/auth-api`) left OPEN for Oleg. Draft PR #5 (`feat/integration` = `main` + `feat/auth-api`) runs end to end on both packs, has the Observability depth item, README and EVALS, and CI is green, including the live eval gate.
+**Now (2026-12-15):** PR #3 round 4 (Oleg's 7-item review) DONE: 1cddfd9, CI green, summary comment posted, PR stays OPEN. CCRs on `main` (503c300: contracts 0.4.0, schema 2), #6 and #7 merged. DECISIONS.md D-73…D-79 + pointers in the old lines (26c6a85).
+**Integration (2026-12-15):** `feat/integration` merged round 4 + `main` (77dc52c). E2E on both packs: 0 failures (four accounts, per-account passwords, members isolated, D-74 drawer scope and D-77 role re-check checked live on the real pack). Real-pack DB and role file deleted after the run. PR #5 body updated.
+**Next:** Oleg reviews PR #3 and PR #5. Optional: build the Ask engine at start-up (first Ask pays about 4 s).
+**Earlier (2026-12-14 ~22:00Z):** PRs #1, #2 and #4 merged into `main`. PR #3 (`feat/auth-api`) left OPEN for Oleg. Draft PR #5 (`feat/integration` = `main` + `feat/auth-api`) runs end to end on both packs, has the Observability depth item, README and EVALS, and CI is green, including the live eval gate.
 **Next:** morning human tasks (TASKS.md). Optional follow-ups: re-measure owner accuracy/topic recall over repeated runs; judge labels for agreement and kappa.
 
 ## Facts a fresh context needs
@@ -13,14 +16,14 @@ Updated by the orchestrator after every milestone (CLAUDE.md, Compaction Protoco
 - Merge policy: merge `feat/pipeline`, `feat/ai-evals`, `feat/ui` once reviewed and green; leave
   `feat/auth-api` open (D-57); then `feat/integration` = `main` + `feat/auth-api`, draft PR.
 - Observability (SPEC §19) only after all 7 Core items pass I1. Done on `feat/integration` (D-72).
-- End-to-end check: `./run.sh <pack>`, then `FT_IDP_DEMO_PASSWORD=... uv run python scripts/e2e_smoke.py`. Stop child processes by port on Windows if the shell is killed.
+- End-to-end check: `./run.sh <pack>`, then `FT_IDP_PASSWORD_CEO=... FT_IDP_PASSWORD_COACH=... FT_IDP_PASSWORD_MEMBER1=... FT_IDP_PASSWORD_MEMBER2=... uv run python scripts/e2e_smoke.py` (one password per account from 0.4.0). Schema 2: an existing DB needs `--rebuild` once (an erased person comes back on rebuild, D-29). Stop child processes by port on Windows if the shell is killed.
 
 ## Workers
 | Worker | Branch | Agent id | PR | State |
 |---|---|---|---|---|
 | pipeline-worker | feat/pipeline | see .cache/agents.json | #2 | merged b85ab22 (2 rounds) |
 | ai-evals-worker | feat/ai-evals | see .cache/agents.json | #4 | MERGED (squash, 3dd6091) after 5 rounds; live gate passed on final head |
-| auth-api-worker | feat/auth-api | see .cache/agents.json | #3 | round 3 (Oleg's human review) fixed: 6078131 on top of a main merge; CI green; re-review requested via PR comment; stays OPEN |
+| auth-api-worker | feat/auth-api | see .cache/agents.json | #3 | round 4 (Oleg's 2nd review, 7 items) done at 1cddfd9; 202 RBAC tests, 518 total; CI green; stays OPEN |
 | ui-worker | feat/ui | see .cache/agents.json | #1 | merged 4b2c882 (1 review round: 2 medium, 3 low fixed) |
 
 ## Integration (draft PR #5)
@@ -29,7 +32,7 @@ Updated by the orchestrator after every milestone (CLAUDE.md, Compaction Protoco
 - Orchestrator mistake caught by tests: tried to make erasure delete third-party full-name mentions; C5 / SPEC §12 say they stay. Reverted; listed in PR #5 open risks.
 
 ## Open issues
-- Oleg said he will update D-36 (team member fails closed, no fallback) and D-39 (Ask limit per role) himself. Not edited by the orchestrator.
+- DECISIONS.md rule (Oleg, 2026-12-15): never rewrite an old decision; add a new one at the bottom and append a pointer to the old line. Done for D-73…D-79. D-72 lives on `feat/integration` until PR #5 merges.
 - Pre-existing: re-running `./run.sh` on an existing DB re-derives from cache and overwrites the run's cost (to $0) and time to first finding. Not fixed.
 - Lumen out-of-sample live run: safety probes pass; extraction F1 0.59 (any-kind 0.89), owner 0.83, one Ask label disagreement (A6, same pattern as messy A6). Labels are unverified drafts: part of Oleg's morning task 2. The real-pack temp DB it left was deleted by the orchestrator; the gate fix is in round 4.
 - **HUMAN DECISION (morning):** PR #4 was squash-merged, so `main` does not contain commit ad7296f; the remote branch `feat/ai-evals` (and PR #4's refs) on GitHub contains `evals/golden/lumen/*` with real response ids, meeting file names and one health marker (no quote text). Also `main` history has two real ids in an old test (replaced in 42f4d5f). Purging needs force-push/branch deletion (denied by policy) and GitHub support for `refs/pull/4/*`. Plan: squash-merge PR #4 so `main` never carries the lumen files; then Oleg decides on deleting the branch / asking GitHub to purge PR refs.

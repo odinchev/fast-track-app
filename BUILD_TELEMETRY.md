@@ -26,6 +26,10 @@ answers or numbers from the real pack; counts and durations only.
 | 2026-12-14 | owasp-reviewer (Opus) | re-review PR #4 | 7.0 min, 59 tool calls | 222k tokens | changes required: 1 high, 3 medium, 4 low |
 | 2026-12-14 | ai-evals-worker (Sonnet 5.5) | PR #4 round 4: OWASP fixes, D-71 | 16.1 min, 39 tool calls | 345k tokens (cumulative) | CI green; offline gate kept at 0.90 (lower floor refused by permission check) |
 | 2026-12-15 | auth-api-worker (Sonnet 5.5) | PR #3 round 3: Oleg's human review (5 items) | 12.3 min, 15 tool calls | 328k tokens (cumulative) | 170 RBAC tests, 478 total, CI green, left open |
+| 2026-12-15 | auth-api-worker (Sonnet 5.5) | PR #3 round 4 part 1: Oleg's review 2 (7 items) | 17.8 min, 25 tool calls | 42k tokens | 3 items done, 4 partial/blocked on 5 CCRs; 187 RBAC tests; CI green |
+| 2026-12-15 | pipeline-worker (Sonnet 5.5) | #6 refuse a DB at another schema version | 7.1 min, 9 tool calls | 316k tokens (cumulative) | 313 tests; CI green; squash-merged 98d66d4 |
+| 2026-12-15 | ai-evals-worker (Sonnet 5.5) | #7 Ask engine cancel signal | 7.6 min, 14 tool calls | 362k tokens (cumulative) | 3 tests; CI green; squash-merged d18b60e |
+| 2026-12-15 | auth-api-worker (Sonnet 5.5) | PR #3 round 4 part 2 (on contracts 0.4.0) | 14.8 min, 24 tool calls | 99k tokens | all 7 items done; 202 RBAC tests, 518 total; CI green; left open |
 
 ## Harness catches (bad output stopped before review)
 | When | Gate | What it caught | Fixed by |
@@ -53,6 +57,8 @@ answers or numbers from the real pack; counts and durations only.
 | 2026-12-14 | E2E log review | derive CLI logged httpx request lines (rule 6) | libraries at WARNING + test |
 | 2026-12-14 | existing erasure tests (C5) | orchestrator change that would delete third-party name mentions | reverted |
 | 2026-12-14 | E2E alert check | run-cost baseline taken from eval runs (incl. Ask), 2x too high | derive-only baseline |
+| 2026-12-15 | pre-commit mypy | contract changed the AskEngine signature before the engine accepted it | engine first (#7), then contract |
+| 2026-12-15 | orchestrator review | schema bump made ingest silently rebuild an erased DB from the pack | #6: refuse unless --rebuild |
 
 ## CI runs
 | When | Branch / PR | Result | Notes |
@@ -63,6 +69,9 @@ answers or numbers from the real pack; counts and durations only.
 | 2026-12-14 | PR #4 feat/ai-evals | green ×6 rounds | squash-merged as 3dd6091 |
 | 2026-12-14 | PR #5 feat/integration (draft) | green, incl. live gate | open (draft) |
 | 2026-12-15 | PR #3 feat/auth-api round 3 | green ×4 | open for re-review |
+| 2026-12-15 | PR #3 round 4 part 1 | green ×4 | open |
+| 2026-12-15 | PR #3 round 4 part 2 (1cddfd9) | green ×4 | open for Oleg |
+| 2026-12-15 | PR #6 feat/pipeline, PR #7 feat/ai-evals | green ×4 each | squash-merged 98d66d4, d18b60e |
 
 ## Model spend (product runs)
 | When | Pack | Stage | Cost USD | Wall time | Notes |
@@ -78,3 +87,5 @@ answers or numbers from the real pack; counts and durations only.
 | 2026-12-14 | real pack (local only) | E2E run.sh derive + smoke (Ask x2) | 0.110 + 0.025 Ask | derive 86 s | 6 findings, 0 quotes rejected; erasure re-derive; DB deleted after |
 | 2026-12-14 | synthetic messy | E2E with Observability (fresh DB) | 0.064 | derive 54 s | alert check: 4 rules evaluated on live data, none paging |
 | 2026-12-14 | synthetic messy | CI live gate on feat/integration | 0.109 | n/a | **GATE PASSED**: extraction 0.90, owner 0.93, recall@5 1.0 |
+| 2026-12-15 | synthetic messy | E2E after round 4 (derive + smoke, Ask x2) | 0.059 + 0.033 Ask | derive 49 s | 6 findings; 0 failed; alert check clean |
+| 2026-12-15 | real pack (local only) | E2E after round 4 (derive + smoke + D-74/D-77 live checks, Ask x3) | 0.104 + 0.044 Ask + 1 extra Ask | derive 83 s | 7 findings; 0 failed; DB + role file deleted after |
