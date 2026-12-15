@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import subprocess
 from pathlib import Path
@@ -422,8 +423,14 @@ def test_run_sh_uses_the_absolute_pack_path_after_cd() -> None:
     assert 'ingest "$PACK_ABS"' in after_cd
 
 
-def test_subagent_gate_diffs_fix_branches_against_integration(tmp_path: Path) -> None:
+def test_subagent_gate_diffs_fix_branches_against_integration(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     from scripts.hooks.subagent_gate import base_ref
+
+    # Git hooks export GIT_DIR: without this, the git commands below hit the real repository.
+    for name in [k for k in os.environ if k.startswith("GIT_")]:
+        monkeypatch.delenv(name)
 
     def on(branch: str) -> str:
         subprocess.run(["git", "checkout", "-q", "-B", branch], cwd=tmp_path, check=True)
