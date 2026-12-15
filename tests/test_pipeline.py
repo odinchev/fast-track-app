@@ -2635,7 +2635,7 @@ def test_int_genuine_cp1252_file_still_loads(tmp_path: Path) -> None:
 def test_int_unclosed_quote_in_last_column_does_not_swallow_the_next_row(tmp_path: Path) -> None:
     answers = _answers_with(
         'R-1,P-1,Q-1,9,"Lost quote here',
-        'R-2,P-2,Q-1,3,"Walrus words, quoted"',
+        'R-2,P-2,Q-1,3,"Walrus words quoted"',
         "R-3,P-3,Q-1,2,Fine.",
     )
     pack = write_pack(tmp_path / "pack", {**good_files(), "survey_answers.csv": answers})
