@@ -99,7 +99,6 @@ def create_app(
     ask_engine: AskEngine | None = None,
     oidc_transport: Any | None = None,
     frontend_dist: Path | None = None,
-    trust_forwarded_for: bool = False,
 ) -> FastAPI:
     """Build the app. Extra keyword arguments exist for tests: an in-process IdP transport and a
     frontend directory."""
@@ -119,11 +118,15 @@ def create_app(
             engine_cache.append(load_engine(cfg))
         return engine_cache[0]
 
+    # Key for the e-mail hashes on session rows and for the login-state cookie. Unset: random per
+    # process (sessions then do not survive a restart, and several workers need it set).
+    session_secret = cfg.session_secret.get_secret_value() or secrets.token_urlsafe(32)
+    app.state.session_key = session_secret
     app.state.settings = cfg
     app.state.db = db
     app.state.roles = RoleDirectory(cfg.role_map)  # refuses to start on a bad file
     app.state.oauth = auth.build_oauth(cfg, oidc_transport)
-    app.state.trust_forwarded_for = trust_forwarded_for
+    app.state.trust_forwarded_for = cfg.trust_forwarded_for
     app.state.auth_limiter = RateLimiter(AUTH_LIMIT_PER_MINUTE)
     app.state.ask_limiter = RateLimiter(ASK_RATE_LIMIT_PER_MINUTE)
     app.state.engine_provider = engine_provider
@@ -132,7 +135,6 @@ def create_app(
     # shared pool that serves every other route.
     app.state.engine_slots = SlotPool(ENGINE_THREADS)  # freed by the thread itself
     app.state.engine_limiter = anyio.CapacityLimiter(ENGINE_THREADS)
-    app.state.served_spans = {}  # session key -> (expiry, span ids shown as Ask evidence) (D-67)
 
     app.add_exception_handler(StarletteHTTPException, _http_error)
     app.add_exception_handler(RequestValidationError, _validation_error)
@@ -143,7 +145,6 @@ def create_app(
     # Innermost first. The login-state cookie is signed with FT_SESSION_SECRET (an ephemeral
     # random key when unset, so a restart simply invalidates in-flight logins), scoped to /auth,
     # short-lived and cleared after the callback. It is NOT the session cookie.
-    session_secret = cfg.session_secret.get_secret_value() or secrets.token_urlsafe(32)
     app.add_middleware(
         SessionMiddleware,
         secret_key=session_secret,

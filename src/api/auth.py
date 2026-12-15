@@ -35,7 +35,7 @@ from fastapi.responses import JSONResponse, RedirectResponse, Response
 from src.api.clients import client_address
 from src.api.middleware import emit
 from src.api.roles import RoleEntry
-from src.api.sessions import COOKIE_NAME, create_session, delete_session, hash_token
+from src.api.sessions import COOKIE_NAME, create_session, delete_session, email_hash
 from src.contracts import Principal, Role, Settings, TraceEvent, utc_now_iso
 
 CLIENT_NAME = "idp"
@@ -116,7 +116,11 @@ async def login(request: Request) -> Response:
 
 
 def _make_session(
-    settings: Settings, db: Any, entry: RoleEntry, presented_cookie: str | None
+    settings: Settings,
+    db: Any,
+    entry: RoleEntry,
+    presented_cookie: str | None,
+    email_digest: str,
 ) -> tuple[str | None, str | None]:
     """Create the session row. Returns (cookie, None) or (None, error code)."""
     conn: sqlite3.Connection = db.connect()
@@ -129,6 +133,7 @@ def _make_session(
         cookie = create_session(
             conn,
             Principal(role=entry.role, person_id=person_id),
+            email_digest=email_digest,
             ttl_minutes=settings.session_ttl_minutes,
             replacing=presented_cookie,
         )
@@ -178,7 +183,12 @@ async def callback(request: Request) -> Response:
         return _fail(request, "UnknownEmail", "forbidden", 403)
 
     cookie, error = await run_in_threadpool(
-        _make_session, settings, request.app.state.db, entry, request.cookies.get(COOKIE_NAME)
+        _make_session,
+        settings,
+        request.app.state.db,
+        entry,
+        request.cookies.get(COOKIE_NAME),
+        email_hash(request.app.state.session_key, email),
     )
     if cookie is None:
         return _fail(request, "NoTeamMemberPerson", error or "login_failed", 503)
@@ -208,7 +218,6 @@ async def logout(request: Request) -> Response:
             conn = db.connect()
             try:
                 delete_session(conn, presented)
-                request.app.state.served_spans.pop(hash_token(presented), None)
             finally:
                 conn.close()
 

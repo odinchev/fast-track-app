@@ -19,6 +19,7 @@ map and is reported (class name only); start-up with a bad file refuses to run.
 
 from __future__ import annotations
 
+import hmac
 import threading
 from dataclasses import dataclass
 from pathlib import Path
@@ -109,6 +110,16 @@ class RoleDirectory:
     def lookup(self, email: str) -> RoleEntry | None:
         self._refresh()
         return role_for(self._mapping, email)
+
+    def find_by_hash(self, key: str, digest: str) -> RoleEntry | None:
+        """The CURRENT entry of the user whose e-mail hashes to `digest` (None if removed)."""
+        from src.api.sessions import email_hash
+
+        self._refresh()
+        for email, entry in self._mapping.items():
+            if hmac.compare_digest(email_hash(key, email), digest):
+                return entry
+        return None
 
     def _refresh(self) -> None:
         stamp = self._mtime()

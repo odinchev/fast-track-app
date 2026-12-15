@@ -27,6 +27,7 @@ import threading
 import time
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qsl, urlsplit
@@ -46,7 +47,7 @@ from src.ai.client import ModelRequest, RawResponse, ToolCall
 from src.api.app import create_app
 from src.api.ask import StubAskEngine
 from src.api.roles import PROJECT_ROOT, RoleMapError, load_role_map, role_for
-from src.api.sessions import COOKIE_NAME, create_session, hash_token
+from src.api.sessions import COOKIE_NAME, create_session, email_hash, hash_token
 from src.contracts import (
     MODEL_ROUTES,
     AskAnswer,
@@ -107,6 +108,7 @@ class RecordingEngine:
 
     def __init__(self, respond: Callable[[AskRequest, str], AskAnswer] | None = None) -> None:
         self.calls: list[tuple[str, Role, str]] = []
+        self.cancels: list[threading.Event | None] = []
         self._respond = respond
 
     def answer(
@@ -116,7 +118,9 @@ class RecordingEngine:
         principal: Principal,
         *,
         request_id: str,
+        cancel: threading.Event | None = None,
     ) -> AskAnswer:
+        self.cancels.append(cancel)
         self.calls.append((request.question, principal.role, request_id))
         if self._respond is not None:
             return self._respond(request, request_id)
@@ -136,21 +140,39 @@ class Stack:
     def conn(self) -> sqlite3.Connection:
         return open_db(self.db_path, apply_schema=False)
 
-    def session_for(self, role: Role, person_id: str | None = None) -> str:
-        """Test-only helper: a valid session cookie without going through the IdP."""
+    def session_for(
+        self, role: Role, person_id: str | None = None, email: str | None = None
+    ) -> str:
+        """Test-only helper: a valid session cookie without going through the IdP.
+
+        The e-mail defaults to the demo account of the role (or of the person)."""
         if role is Role.TEAM_MEMBER:
             person_id = person_id or MEMBER_PERSON
+        if email is None:
+            email = {
+                Role.CEO: "ceo@example.com",
+                Role.COACH: "coach@example.com",
+            }.get(role) or (
+                "member2@example.com" if person_id == "P-904" else "member1@example.com"
+            )
         conn = self.conn()
         try:
-            return create_session(conn, Principal(role=role, person_id=person_id), ttl_minutes=60)
+            return create_session(
+                conn,
+                Principal(role=role, person_id=person_id),
+                email_digest=email_hash(SESSION_SECRET, email),
+                ttl_minutes=60,
+            )
         finally:
             conn.close()
 
-    def as_role(self, role: Role, person_id: str | None = None) -> TestClient:
+    def as_role(
+        self, role: Role, person_id: str | None = None, email: str | None = None
+    ) -> TestClient:
         return TestClient(
             self.app,
             base_url=BASE,
-            cookies={COOKIE_NAME: self.session_for(role, person_id)},
+            cookies={COOKIE_NAME: self.session_for(role, person_id, email)},
             follow_redirects=False,
         )
 
@@ -164,7 +186,6 @@ def make_stack(
 ) -> Iterator[StackFactory]:
     monkeypatch.setenv("FT_OIDC_CLIENT_SECRET", CLIENT_SECRET)
     monkeypatch.setenv("FT_SESSION_SECRET", SESSION_SECRET)
-    monkeypatch.delenv("FT_IDP_DEMO_PASSWORD", raising=False)
     default_roles = tmp_path / "roles.yaml"
     default_roles.write_text(TEST_ROLES, encoding="utf-8")
     db_path = tmp_path / "fasttrack.db"
@@ -178,6 +199,7 @@ def make_stack(
         base_url: str = BASE,
         issuer: str = ISSUER,
         role_map: Path | None = None,
+        session_idle_minutes: int = 30,
         respond: Callable[[AskRequest, str], AskAnswer] | None = None,
         idp_issuer: str | None = None,
         idp_clock: Callable[[], float] = time.time,
@@ -191,6 +213,7 @@ def make_stack(
             app_base_url=base_url,
             oidc_issuer=issuer,
             role_map=role_map or default_roles,
+            session_idle_minutes=session_idle_minutes,
         )
         idp_settings = settings.model_copy(update={"oidc_issuer": idp_issuer or issuer})
         idp = create_idp(
@@ -781,10 +804,17 @@ def test_s5_without_src_ai_the_default_engine_declines(
     target = sqlite3.connect(path)
     seeded_db.backup(target)
     target.close()
-    settings = Settings(_env_file=None, db_path=path, role_map=ROLES_FILE)
+    settings = Settings(
+        _env_file=None, db_path=path, role_map=ROLES_FILE, session_secret=SecretStr(SESSION_SECRET)
+    )
     app = create_app(settings)
     conn = open_db(path, apply_schema=False)
-    token = create_session(conn, Principal(role=Role.CEO), ttl_minutes=5)
+    token = create_session(
+        conn,
+        Principal(role=Role.CEO),
+        email_digest=email_hash(SESSION_SECRET, "ceo@example.com"),
+        ttl_minutes=5,
+    )
     conn.close()
     with TestClient(app, base_url=BASE, cookies={COOKIE_NAME: token}) as client:
         body = post_ask(client).json()
@@ -1754,18 +1784,35 @@ def test_s8_every_account_has_its_own_password_per_boot(
     from src.idp import resolve_demo_passwords
 
     monkeypatch.setenv("FT_OIDC_CLIENT_SECRET", CLIENT_SECRET)
-    monkeypatch.delenv("FT_IDP_DEMO_PASSWORD", raising=False)
+    for name in ("CEO", "COACH", "MEMBER1", "MEMBER2"):
+        monkeypatch.delenv(f"FT_IDP_PASSWORD_{name}", raising=False)
     settings = Settings(_env_file=None)
     first, generated = resolve_demo_passwords(settings)
     second, _ = resolve_demo_passwords(settings)
-    assert generated and set(first) == set(EMAILS)
+    assert generated == set(EMAILS) and set(first) == set(EMAILS)
     assert len(set(first.values())) == len(EMAILS)  # all different
     assert not set(first.values()) & set(second.values())  # and new at every boot
     assert all(len(p) >= 12 for p in first.values())
-    monkeypatch.setenv("FT_IDP_DEMO_PASSWORD", "test-only-pinned")
-    pinned, generated = resolve_demo_passwords(Settings(_env_file=None))
-    assert not generated and set(pinned.values()) == {"test-only-pinned"}  # explicit opt-in
     assert capsys.readouterr().out == ""  # nothing printed by the library code
+
+
+def test_s8_pinning_one_accounts_password_does_not_pin_the_others(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from src.idp import resolve_demo_passwords
+
+    monkeypatch.setenv("FT_OIDC_CLIENT_SECRET", CLIENT_SECRET)
+    monkeypatch.setenv("FT_IDP_PASSWORD_COACH", "test-only-pinned-coach")
+    for name in ("CEO", "MEMBER1", "MEMBER2"):
+        monkeypatch.delenv(f"FT_IDP_PASSWORD_{name}", raising=False)
+    passwords, generated = resolve_demo_passwords(Settings(_env_file=None))
+    again, _ = resolve_demo_passwords(Settings(_env_file=None))
+    assert passwords["coach@example.com"] == "test-only-pinned-coach"
+    assert generated == set(EMAILS) - {"coach@example.com"}
+    others = [e for e in EMAILS if e != "coach@example.com"]
+    assert len({passwords[e] for e in others}) == 3
+    assert "test-only-pinned-coach" not in {passwords[e] for e in others}
+    assert not {passwords[e] for e in others} & {again[e] for e in others}  # still per boot
 
 
 def test_s8_one_accounts_password_does_not_open_another_account(stack: Stack) -> None:
@@ -1791,7 +1838,9 @@ def test_s8_the_banner_prints_each_password_once_and_logs_nothing(
     import src.idp.__main__ as entry
 
     monkeypatch.setenv("FT_OIDC_CLIENT_SECRET", CLIENT_SECRET)
-    monkeypatch.delenv("FT_IDP_DEMO_PASSWORD", raising=False)
+    for name in ("CEO", "COACH", "MEMBER1", "MEMBER2"):
+        monkeypatch.delenv(f"FT_IDP_PASSWORD_{name}", raising=False)
+    monkeypatch.setenv("FT_IDP_PASSWORD_COACH", "test-only-pinned-coach")
     shown: dict[str, Any] = {}
     monkeypatch.setattr("uvicorn.run", lambda app, **kw: shown.update(kw))
     caplog.set_level(logging.DEBUG)
@@ -1799,7 +1848,8 @@ def test_s8_the_banner_prints_each_password_once_and_logs_nothing(
     out = capsys.readouterr().out
     for email in EMAILS:
         assert out.count(email) == 1
-    assert len(re.findall(r"\s[A-Za-z0-9_-]{16}\s", out + " ")) == len(EMAILS)
+    assert len(re.findall(r"\s[A-Za-z0-9_-]{16}\s", out + " ")) == len(EMAILS) - 1
+    assert "test-only-pinned-coach" not in out  # a pinned password is never echoed
     assert caplog.records == [] and shown["access_log"] is False
 
 
@@ -2009,9 +2059,7 @@ def test_ask_engine_timeout_returns_an_error_answer_without_touching_the_request
     assert seen == []
 
 
-def test_served_spans_are_evicted_on_logout_and_never_refuse_new_sessions(
-    make_stack: StackFactory,
-) -> None:
+def _ask_serving_span(stack_factory: StackFactory) -> tuple[Stack, str]:
     holder: dict[str, QuoteOut] = {}
 
     def respond(request: AskRequest, request_id: str) -> AskAnswer:
@@ -2026,26 +2074,86 @@ def test_served_spans_are_evicted_on_logout_and_never_refuse_new_sessions(
             cached=False,
         )
 
-    stack = make_stack(respond=respond)
+    stack = stack_factory(respond=respond)
     holder["q"] = _quote_for(
         stack, SPAN_ANSWER_UNCITED, "We revisit the same decision every Monday."
     )
-    url = f"/api/spans/{SPAN_ANSWER_UNCITED}/source"
+    return stack, f"/api/spans/{SPAN_ANSWER_UNCITED}/source"
+
+
+def _served_rows(stack: Stack) -> int:
+    conn = stack.conn()
+    try:
+        return int(conn.execute("SELECT COUNT(*) FROM session_spans").fetchone()[0])
+    finally:
+        conn.close()
+
+
+def test_served_spans_live_in_the_database_and_go_with_the_session(
+    make_stack: StackFactory,
+) -> None:
+    stack, url = _ask_serving_span(make_stack)
     ceo = stack.as_role(Role.CEO)
+    assert ceo.get(url).status_code == 404  # not served yet
     post_ask(ceo)
-    assert ceo.get(url).status_code == 200 and len(stack.app.state.served_spans) == 1
+    assert _served_rows(stack) == 1 and ceo.get(url).status_code == 200
+    # another session (same user, or another role) cannot open it
+    assert stack.as_role(Role.CEO).get(url).status_code == 404
+    assert stack.as_role(Role.COACH).get(url).status_code == 404
     assert ceo.post("/auth/logout", headers=CSRF).status_code == 200
-    assert stack.app.state.served_spans == {}
+    assert _served_rows(stack) == 0  # logout clears it (cascade)
     for _ in range(3):  # many sessions: none is refused
         client = stack.as_role(Role.COACH)
         post_ask(client)
         assert client.get(url).status_code == 200
-    assert len(stack.app.state.served_spans) == 3
-    stack.app.state.served_spans = {k: (0.0, v[1]) for k, v in stack.app.state.served_spans.items()}
-    client = stack.as_role(Role.COACH)
-    assert client.get(url).status_code == 404  # expired entries do not count
-    post_ask(client)
-    assert len(stack.app.state.served_spans) == 1  # and are evicted on the next write
+    assert _served_rows(stack) == 3
+
+
+def test_served_spans_work_across_app_instances_on_the_same_database(
+    make_stack: StackFactory,
+) -> None:
+    """Several workers: the instance that serves the drawer is not the one that ran Ask."""
+    stack, url = _ask_serving_span(make_stack)
+    ceo = stack.as_role(Role.CEO)
+    post_ask(ceo)
+    worker2 = create_app(stack.settings, ask_engine=stack.engine)
+    other = TestClient(worker2, base_url=BASE, cookies=ceo.cookies, follow_redirects=False)
+    assert other.get(url).status_code == 200
+
+
+def test_served_spans_are_capped_at_2000_per_session(make_stack: StackFactory) -> None:
+    stack, url = _ask_serving_span(make_stack)
+    ceo = stack.as_role(Role.CEO)
+    post_ask(ceo)
+    key = hash_token(ceo.cookies[COOKIE_NAME])
+    conn = stack.conn()
+    conn.execute("PRAGMA foreign_keys = OFF")  # test-only: fake span ids to fill the quota
+    with conn:
+        conn.execute("DELETE FROM session_spans")
+        for i in range(2100):
+            conn.execute(
+                "INSERT INTO session_spans (session_hash, span_id) VALUES (?, ?)",
+                (key, f"S-fake-{i:05d}"),
+            )
+    count = conn.execute(
+        "SELECT COUNT(*) FROM session_spans WHERE session_hash = ?", (key,)
+    ).fetchone()[0]
+    conn.close()
+    assert count == 2000  # the trigger ignores rows past the cap
+    assert ceo.get(url).status_code == 404  # and the real span is not among them
+
+
+def test_erasing_a_span_removes_its_served_row(make_stack: StackFactory) -> None:
+    stack, url = _ask_serving_span(make_stack)
+    ceo = stack.as_role(Role.CEO)
+    post_ask(ceo)
+    assert _served_rows(stack) == 1
+    conn = stack.conn()
+    with conn:
+        conn.execute("DELETE FROM spans WHERE span_id = ?", (SPAN_ANSWER_UNCITED,))
+    conn.close()
+    assert _served_rows(stack) == 0
+    assert ceo.get(url).status_code == 404
 
 
 def test_drawer_labels_and_my_question_text_are_phone_redacted(stack: Stack) -> None:
@@ -2284,3 +2392,160 @@ def test_r3_ask_runs_end_to_end_through_the_real_engine(
     # the survey answer it returned opens in the drawer for THIS session only (D-67)
     assert client.get(f"/api/spans/{citation['span_id']}/source").status_code == 200
     assert transport.requests, "the fake model was used"
+
+
+# --------------------------------------------------------------------------- round 4: sessions
+
+
+def _set_session_column(stack: Stack, column: str, value: str) -> None:
+    conn = stack.conn()
+    with conn:
+        conn.execute(f"UPDATE sessions SET {column} = ?", (value,))  # noqa: S608 - fixed names
+    conn.close()
+
+
+def _live_sessions(stack: Stack) -> int:
+    conn = stack.conn()
+    try:
+        return int(conn.execute("SELECT COUNT(*) FROM sessions").fetchone()[0])
+    finally:
+        conn.close()
+
+
+def test_a_role_change_ends_a_live_session(make_stack: StackFactory, tmp_path: Path) -> None:
+    roles = _roles_file(tmp_path, "  ceo@example.com: ceo\n  coach@example.com: coach\n")
+    stack = make_stack(role_map=roles)
+    coach = stack.as_role(Role.COACH)
+    assert coach.get("/api/findings").status_code == 200
+    roles.write_text("roles:\n  ceo@example.com: ceo\n  coach@example.com: ceo\n", "utf-8")
+    os.utime(roles, (time.time() + 5, time.time() + 5))
+    assert coach.get("/api/findings").status_code == 401  # role no longer matches
+    assert _live_sessions(stack) == 0  # deleted, not just refused
+
+
+def test_removing_a_user_ends_a_live_session(make_stack: StackFactory, tmp_path: Path) -> None:
+    roles = _roles_file(tmp_path, "  ceo@example.com: ceo\n  coach@example.com: coach\n")
+    stack = make_stack(role_map=roles)
+    coach = stack.as_role(Role.COACH)
+    ceo = stack.as_role(Role.CEO)
+    roles.write_text("roles:\n  ceo@example.com: ceo\n", encoding="utf-8")
+    os.utime(roles, (time.time() + 5, time.time() + 5))
+    assert coach.get("/api/me").status_code == 401
+    assert ceo.get("/api/me").status_code == 200  # the others are untouched
+    assert _live_sessions(stack) == 1
+
+
+def test_a_changed_person_ends_a_members_session(make_stack: StackFactory, tmp_path: Path) -> None:
+    roles = _roles_file(
+        tmp_path,
+        "  ceo@example.com: ceo\n  member1@example.com: {role: team_member, person_id: P-903}\n",
+    )
+    stack = make_stack(role_map=roles)
+    member = stack.as_role(Role.TEAM_MEMBER, "P-903")
+    assert member.get("/api/me/responses").status_code == 200
+    roles.write_text(
+        "roles:\n  ceo@example.com: ceo\n"
+        "  member1@example.com: {role: team_member, person_id: P-904}\n",
+        encoding="utf-8",
+    )
+    os.utime(roles, (time.time() + 5, time.time() + 5))
+    assert member.get("/api/me/responses").status_code == 401  # never silently becomes P-904
+
+
+def test_an_idle_session_expires_and_activity_keeps_it_alive(stack: Stack) -> None:
+    client = stack.as_role(Role.CEO)
+    old = (datetime.now(UTC) - timedelta(minutes=31)).strftime("%Y-%m-%dT%H:%M:%S.000Z")
+    _set_session_column(stack, "last_seen_at", old)
+    assert client.get("/api/me").status_code == 401  # idle for 31 minutes
+    assert _live_sessions(stack) == 0
+    alive = stack.as_role(Role.CEO)
+    near = (datetime.now(UTC) - timedelta(minutes=29)).strftime("%Y-%m-%dT%H:%M:%S.000Z")
+    _set_session_column(stack, "last_seen_at", near)
+    assert alive.get("/api/me").status_code == 200  # 29 minutes: still alive ...
+    conn = stack.conn()
+    seen = conn.execute("SELECT last_seen_at FROM sessions").fetchone()[0]
+    conn.close()
+    assert seen > near  # ... and the request refreshed it
+    assert alive.get("/api/me").status_code == 200
+
+
+def test_last_seen_is_not_rewritten_on_every_request(stack: Stack) -> None:
+    client = stack.as_role(Role.CEO)
+    client.get("/api/me")
+    conn = stack.conn()
+    first = conn.execute("SELECT last_seen_at FROM sessions").fetchone()[0]
+    conn.close()
+    for _ in range(5):
+        client.get("/api/me")
+    conn = stack.conn()
+    assert conn.execute("SELECT last_seen_at FROM sessions").fetchone()[0] == first
+    conn.close()
+
+
+def test_the_absolute_expiry_still_applies_to_an_active_session(stack: Stack) -> None:
+    client = stack.as_role(Role.CEO)
+    assert client.get("/api/me").status_code == 200
+    _set_session_column(stack, "expires_at", "2000-01-01T00:00:00.000Z")
+    assert client.get("/api/me").status_code == 401  # recent activity does not extend it
+
+
+def test_the_idle_limit_follows_the_setting(make_stack: StackFactory) -> None:
+    stack = make_stack(session_idle_minutes=5)
+    client = stack.as_role(Role.CEO)
+    old = (datetime.now(UTC) - timedelta(minutes=6)).strftime("%Y-%m-%dT%H:%M:%S.000Z")
+    _set_session_column(stack, "last_seen_at", old)
+    assert client.get("/api/me").status_code == 401
+
+
+# --------------------------------------------------------------------------- round 4: Ask
+
+
+def test_the_ask_limit_belongs_to_the_user_not_the_session(stack: Stack) -> None:
+    first = stack.as_role(Role.COACH, email="coach@example.com")
+    for _ in range(10):
+        assert post_ask(first).status_code == 200
+    assert post_ask(first).status_code == 429
+    again = stack.as_role(Role.COACH, email="coach@example.com")  # re-login: a new session
+    assert post_ask(again).status_code == 429  # same user: the budget is not reset
+
+
+def test_two_users_of_the_same_role_have_their_own_ask_limit(
+    make_stack: StackFactory, tmp_path: Path
+) -> None:
+    roles = _roles_file(
+        tmp_path,
+        "  coach@example.com: coach\n  coach2@example.com: coach\n  ceo@example.com: ceo\n",
+    )
+    stack = make_stack(role_map=roles)
+    one = stack.as_role(Role.COACH, email="coach@example.com")
+    two = stack.as_role(Role.COACH, email="coach2@example.com")
+    for _ in range(10):
+        assert post_ask(one).status_code == 200
+    assert post_ask(one).status_code == 429
+    for _ in range(10):
+        assert post_ask(two).status_code == 200  # a second coach has a full budget of its own
+    assert post_ask(two).status_code == 429
+
+
+def test_a_timed_out_ask_sets_the_cancel_event(make_stack: StackFactory) -> None:
+    release = threading.Event()
+
+    def slow(request: AskRequest, request_id: str) -> AskAnswer:
+        release.wait(10)
+        return StubAskEngine().answer(
+            sqlite3.connect(":memory:"), request, Principal(role=Role.CEO), request_id=request_id
+        )
+
+    stack = make_stack(respond=slow)
+    stack.app.state.engine_timeout = 0.2
+    body = post_ask(stack.as_role(Role.CEO)).json()
+    assert body["status"] == "error"
+    (cancel,) = stack.engine.cancels
+    assert cancel is not None and cancel.is_set()  # the engine is told to stop spending
+    release.set()
+
+
+def test_a_request_that_finishes_in_time_does_not_cancel(stack: Stack) -> None:
+    post_ask(stack.as_role(Role.CEO))
+    (cancel,) = stack.engine.cancels
+    assert cancel is not None and not cancel.is_set()

@@ -58,13 +58,13 @@ def main(argv: list[str] | None = None) -> int:
         return 2
 
     print(f"Local OIDC provider: {settings.oidc_issuer}", flush=True)
-    if generated:
-        print("Demo accounts (each has its own password; this boot only):", flush=True)
-        for user in DEMO_USERS:
-            print(f"  {user.email}  {passwords[user.email]}", flush=True)
-    else:
-        print("Demo accounts: " + ", ".join(u.email for u in DEMO_USERS), flush=True)
-        print("Demo password: pinned by FT_IDP_DEMO_PASSWORD (shared by every account)", flush=True)
+    print("Demo accounts (one password each):", flush=True)
+    for user in DEMO_USERS:
+        if user.email in generated:
+            note = "(generated, this boot only)"
+            print(f"  {user.email}  {passwords[user.email]}  {note}", flush=True)
+        else:
+            print(f"  {user.email}  (password pinned by FT_IDP_PASSWORD_*)", flush=True)
     uvicorn.run(app, host=HOST, port=settings.idp_port, access_log=False, log_level="warning")
     return 0
 

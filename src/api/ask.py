@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import importlib
 import sqlite3
+import threading
 
 from src.contracts import (
     AskAnswer,
@@ -27,6 +28,7 @@ class StubAskEngine:
         principal: Principal,
         *,
         request_id: str,
+        cancel: threading.Event | None = None,
     ) -> AskAnswer:
         return AskAnswer(
             request_id=request_id,

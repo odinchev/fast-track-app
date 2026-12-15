@@ -66,18 +66,28 @@ class IdpConfigError(RuntimeError):
     """Raised at start-up when the provider cannot run safely (e.g. no client secret)."""
 
 
-def resolve_demo_passwords(settings: Settings) -> tuple[dict[str, str], bool]:
-    """One password PER ACCOUNT, fresh at every boot. Returns (email -> password, generated).
+def resolve_demo_passwords(settings: Settings) -> tuple[dict[str, str], frozenset[str]]:
+    """One password PER ACCOUNT. Returns (email -> password, e-mails whose password was generated).
 
-    A single shared password would let anyone holding the member's password sign in as the CEO.
-    `FT_IDP_DEMO_PASSWORD`, when an operator pins it (tests, e2e), applies to every account: that
-    is an explicit opt-in to one shared password. Per-account pinning needs new Settings fields
-    (CCR).
+    An account's password is pinned by its own `FT_IDP_PASSWORD_<ACCOUNT>` setting; when that is
+    empty a fresh one is generated at every boot. Pinning one account never pins the others.
     """
-    pinned = settings.idp_demo_password.get_secret_value()
-    if pinned:
-        return {u.email: pinned for u in DEMO_USERS}, False
-    return {u.email: secrets.token_urlsafe(12) for u in DEMO_USERS}, True
+    pinned = {
+        "ceo@example.com": settings.idp_password_ceo,
+        "coach@example.com": settings.idp_password_coach,
+        "member1@example.com": settings.idp_password_member1,
+        "member2@example.com": settings.idp_password_member2,
+    }
+    passwords: dict[str, str] = {}
+    generated: set[str] = set()
+    for user in DEMO_USERS:
+        value = pinned[user.email].get_secret_value()
+        if value:
+            passwords[user.email] = value
+        else:
+            passwords[user.email] = secrets.token_urlsafe(12)
+            generated.add(user.email)
+    return passwords, frozenset(generated)
 
 
 @dataclass(frozen=True, slots=True)
@@ -125,7 +135,7 @@ def create_idp(
     settings: Settings | None = None,
     *,
     demo_passwords: Mapping[str, str] | None = None,
-    trust_forwarded_for: bool = False,
+    trust_forwarded_for: bool | None = None,
     clock: Clock = time.time,
     id_token_ttl: int = ID_TOKEN_TTL_SECONDS,
     mutate_claims: Callable[[dict[str, Any]], dict[str, Any]] | None = None,
@@ -142,6 +152,7 @@ def create_idp(
     if any(not passwords.get(u.email) for u in DEMO_USERS):
         raise IdpConfigError("every demo account needs a non-empty password")
 
+    trust_proxy = cfg.trust_forwarded_for if trust_forwarded_for is None else trust_forwarded_for
     issuer = cfg.oidc_issuer.rstrip("/")
     client_id = cfg.oidc_client_id
     redirect_uri = cfg.app_base_url.rstrip("/") + "/auth/callback"
@@ -338,7 +349,7 @@ def create_idp(
             return problem("The sign-in request is not valid.")
         now = clock()
         account = form.get("email", "")[:100].lower()
-        client = client_address(request.scope, trust_forwarded=trust_forwarded_for)
+        client = client_address(request.scope, trust_forwarded=trust_proxy)
         if throttled(client, account, now):
             return problem("Too many attempts. Wait a while and try again.", 429)
         user = USERS_BY_EMAIL.get(form.get("email", ""))

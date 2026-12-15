@@ -13,7 +13,7 @@ from typing import Annotated
 from fastapi import Depends, HTTPException, Request
 
 from src.api.db import Database
-from src.api.sessions import COOKIE_NAME, hash_token, lookup_session
+from src.api.sessions import COOKIE_NAME, delete_session, hash_token, lookup_session
 from src.contracts import EVIDENCE_ROLES, Principal, Role
 
 
@@ -30,15 +30,30 @@ Conn = Annotated[sqlite3.Connection, Depends(get_conn)]
 
 
 def get_principal(request: Request, conn: Conn) -> Principal:
-    """401 without a live session; otherwise the session's principal."""
+    """401 without a live session; otherwise the session's principal.
+
+    Every request re-checks the session against the CURRENT role file: a changed role or person,
+    or a removed user, ends the session (deleted, 401) without waiting for it to expire.
+    """
     token = request.cookies.get(COOKIE_NAME, "")
-    principal = lookup_session(conn, token)
-    if principal is None:
+    cfg = request.app.state.settings
+    info = lookup_session(conn, token, idle_minutes=cfg.session_idle_minutes)
+    if info is None:
         raise HTTPException(status_code=401, detail="unauthenticated")
+    entry = request.app.state.roles.find_by_hash(request.app.state.session_key, info.email_hash)
+    if (
+        entry is None
+        or entry.role is not info.principal.role
+        or (entry.person_id or None) != info.principal.person_id
+    ):
+        delete_session(conn, token)
+        raise HTTPException(status_code=401, detail="unauthenticated")
+    principal = info.principal
     trace = request.scope.get("ft_trace")
     if isinstance(trace, dict):
         trace["role"] = principal.role.value
     request.scope["ft_session_key"] = hash_token(token)
+    request.scope["ft_email_hash"] = info.email_hash
     return principal
 
 
