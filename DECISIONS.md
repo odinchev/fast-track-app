@@ -214,13 +214,13 @@ The first fix for the reload then emptied the map before loading. A request on a
 - **Messy exports (pipeline).**
   - CSV files fall back from UTF-8 to UTF-16 (with a BOM) and then to Windows-1252, with a warning each time.
   - The delimiter is detected (`,` `;` tab) and an Excel `sep=` line is honoured. Header names are normalised, then matched exactly.
-  - One unterminated quote costs one row, not the file.
+  - One unterminated quote costs one row, not the file. → *Holds in every case since D-87.*
   - Scores like `7.0` and `7/10` are accepted.
   - A missing questions file is reported, and a run with answers but none loaded is `partial`.
   - 12-hour turn times, `Name (Role):` speaker labels and three more meeting date formats are accepted.
 - **Derive CLI (ai-evals).** An unexpected error prints its type only, never its text, and exits 1.
 - **Harness (orchestrator).** `run.sh` passes the absolute pack path to ingest. The subagent gate diffs `fix/int-*` branches against `feat/integration`. A harness test that ran git under the pre-push hook's `GIT_DIR` changed the real repository's config; it now clears `GIT_*` first.
-**Limit.** A re-derive that fails after a measured run sets `failed`, so the next derive re-measures that run. This is rare, since re-derives replay from the cache. A score that is not a whole number from 1 to 10 still rejects its row, because the schema needs a score.
+**Limit.** A re-derive that fails after a measured run sets `failed`, so the next derive re-measures that run. This is rare, since re-derives replay from the cache. A score that is not a whole number from 1 to 10 still rejects its row, because the schema needs a score. → *Fixed by D-87.*
 
 ## D-85 · Observability: the error rule covers every request (updates D-72)
 **Context.** The PRD's paging rule says "errors over 5% in 15 minutes". D-72 measured errors on Ask requests only.
@@ -234,3 +234,16 @@ The first fix for the reload then emptied the map before loading. A request on a
 **Context.** Oleg's review of PR #5 asked whether the run-cost rule should page on every check for any pack that costs more than twice the synthetic pack's derive. D-72 accepted that trade-off. It is not what the rule is for: a larger company costs more because it has more evidence, not because something broke.
 **Decision.** The rule compares the latest run's cost per loaded record (`ingest_runs.cost_usd / records_loaded`) with the baseline's (`ops.run_cost_usd / ops.run_records` in `evals/baseline.json`: $0.065 over 207 records of the synthetic pack). It pages above 2×. A runaway loop, retries or a price change still raise the cost per record; a bigger pack does not. A baseline without `run_records` falls back to the plain cost ratio.
 **Trade-off.** Records are a rough measure of size: a pack of few but very long documents costs more per record and could page. The real-pack run on 2026-12-15 measured 0.57× by this rule (1.61× by the old one).
+
+## D-87 · Fixes from Oleg's review of PR #5 (updates D-84, D-86)
+**Context.** Oleg reviewed `feat/integration` at 9888b96 and asked for changes. There was one blocker and two regressions, all in the D-84 CSV changes, plus a gap D-84 claimed to close and two questions. Each fix has a test that fails without it (PRs #14–#16). The run-cost question is answered by D-86 (#15).
+**Decision.**
+- **Erasure never re-parses into a crash.** Stored rows are re-read in isolating mode and malformed ones are skipped. A malformed row is still removed through its erasure subject.
+- **Header width.** The width used to spot stray quotes comes from the first record that is neither blank nor a `sep=` line. Multi-line answers after a leading blank line load again.
+- **Damaged UTF-8 is rejected.** The Windows-1252 fallback applies only when the file holds no valid UTF-8 multi-byte sequence. Otherwise `file.encoding` rejects it, as before D-84.
+- **No silent merge.** A multi-line record is also split when one of its later lines is a whole record of the header's width on its own. The stray-quote line is quarantined, and the row it swallowed loads with its own person.
+- **Run measurements.** A run is measured once a derive has succeeded: only a succeeded derive writes `first_finding_ms`, and a later failure cannot undo it. A run completed after a failed or partial derive is measured as the ingest's duration plus the completing derive's own time, so idle time between attempts is never counted.
+**Limits.**
+- A genuine multi-line answer whose continuation line has exactly the header's number of fields is quarantined: loud, never merged.
+- A Windows-1252 file whose bytes happen to form a UTF-8 sequence is rejected.
+- A first derive that ends `partial` gets its time to first finding from the derive that completes it. If that derive mostly replays the cache, the figure is lower than the real wait.
