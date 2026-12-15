@@ -30,6 +30,7 @@ answers or numbers from the real pack; counts and durations only.
 | 2026-12-15 | pipeline-worker (Sonnet 5.5) | #6 refuse a DB at another schema version | 7.1 min, 9 tool calls | 316k tokens (cumulative) | 313 tests; CI green; squash-merged 98d66d4 |
 | 2026-12-15 | ai-evals-worker (Sonnet 5.5) | #7 Ask engine cancel signal | 7.6 min, 14 tool calls | 362k tokens (cumulative) | 3 tests; CI green; squash-merged d18b60e |
 | 2026-12-15 | auth-api-worker (Sonnet 5.5) | PR #3 round 4 part 2 (on contracts 0.4.0) | 14.8 min, 24 tool calls | 99k tokens | all 7 items done; 202 RBAC tests, 518 total; CI green; left open |
+| 2026-12-15 | auth-api-worker (Sonnet 5.5) | PR #3 round 5: Oleg's 11 items + merge of round-5 CCRs | 13.1 + 10.6 min, 24 tool calls | 145k tokens | 215 RBAC tests, 533 total; CI green; left open |
 
 ## Harness catches (bad output stopped before review)
 | When | Gate | What it caught | Fixed by |
@@ -59,6 +60,8 @@ answers or numbers from the real pack; counts and durations only.
 | 2026-12-14 | E2E alert check | run-cost baseline taken from eval runs (incl. Ask), 2x too high | derive-only baseline |
 | 2026-12-15 | pre-commit mypy | contract changed the AskEngine signature before the engine accepted it | engine first (#7), then contract |
 | 2026-12-15 | orchestrator review | schema bump made ingest silently rebuild an erased DB from the pack | #6: refuse unless --rebuild |
+| 2026-12-15 | human review (Oleg) | committed role file mapped demo logins to person ids usable on a real pack; no migration path | roles.demo.yaml for messy only; in-place migration (D-80) |
+| 2026-12-15 | Bash guard hook | orchestrator tried to copy a DB for a migration test, then to delete a real-pack DB | built a fresh v1 DB instead; deletion routed to Oleg |
 
 ## CI runs
 | When | Branch / PR | Result | Notes |
@@ -72,6 +75,7 @@ answers or numbers from the real pack; counts and durations only.
 | 2026-12-15 | PR #3 round 4 part 1 | green ×4 | open |
 | 2026-12-15 | PR #3 round 4 part 2 (1cddfd9) | green ×4 | open for Oleg |
 | 2026-12-15 | PR #6 feat/pipeline, PR #7 feat/ai-evals | green ×4 each | squash-merged 98d66d4, d18b60e |
+| 2026-12-15 | PR #3 round 5 (bddb667, 556ba1c) | green ×4 each | open for Oleg |
 
 ## Model spend (product runs)
 | When | Pack | Stage | Cost USD | Wall time | Notes |
@@ -89,3 +93,5 @@ answers or numbers from the real pack; counts and durations only.
 | 2026-12-14 | synthetic messy | CI live gate on feat/integration | 0.109 | n/a | **GATE PASSED**: extraction 0.90, owner 0.93, recall@5 1.0 |
 | 2026-12-15 | synthetic messy | E2E after round 4 (derive + smoke, Ask x2) | 0.059 + 0.033 Ask | derive 49 s | 6 findings; 0 failed; alert check clean |
 | 2026-12-15 | real pack (local only) | E2E after round 4 (derive + smoke + D-74/D-77 live checks, Ask x3) | 0.104 + 0.044 Ask + 1 extra Ask | derive 83 s | 7 findings; 0 failed; DB + role file deleted after |
+| 2026-12-15 | synthetic messy | E2E after round 5 from an erased schema-1 DB (Ask x2) | 0.050 + 0.025 Ask | derive 39 s | upgraded in place, still erased; 0 failed |
+| 2026-12-15 | real pack (local only) | E2E after round 5, default roles (Ask x2) | 0.111 + Ask | derive 82 s | members refused (fail closed) as intended; DB deletion pending (hook) |
