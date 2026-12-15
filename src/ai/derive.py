@@ -181,7 +181,8 @@ def derive(
         raise DeriveError("no ingest run: ingest a pack first")
     run_id: str = run["run_id"]
     # D-42: ingest_runs' measurements describe the run's FIRST complete derive (the cost and time
-    # to process one company). Rule: only a succeeded derive writes first_finding_ms, so
+    # to process one company). Rule: a succeeded or partial derive that published a finding writes
+    # first_finding_ms (a failed one never does: it may have died after publishing), so
     # "first_finding_ms IS NOT NULL" means measured, whatever a later derive's status says. An
     # unmeasured run (pending, or failed/partial earlier) is measured as ingest duration plus this
     # derive's own time; the immediate first derive counts from ingest start instead. Idle time
@@ -292,9 +293,7 @@ def _finalize(ctx: _Ctx, status: str) -> None:
             row["r"],
             round(row["c"], 6),
             ctx.elapsed_ms(),
-            ctx.first_finding_ms
-            if status == "succeeded"
-            else None,  # see the D-42 rule in derive()
+            ctx.first_finding_ms if status != "failed" else None,  # the D-42 rule in derive()
             ctx.run_id,
         ),
     )

@@ -1355,6 +1355,52 @@ def test_incomplete_first_derive_completed_later_does_not_count_idle_time(pipe: 
     assert 5000 <= row["wall_ms"] < 3_600_000
 
 
+class _FailingPurpose:
+    """Replay all but one purpose+scope prefix, whose calls fail: the derive ends partial."""
+
+    def __init__(self, purpose: LlmPurpose, scope_prefix: str = "") -> None:
+        self._replay = ReplayTransport(_recording())
+        self._purpose = purpose
+        self._scope_prefix = scope_prefix
+
+    def create(self, request: ModelRequest) -> Any:
+        if request.purpose is self._purpose and request.scope.startswith(self._scope_prefix):
+            raise ConnectionError("synthetic outage")
+        return self._replay.create(request)
+
+
+def _first_derive_ending_partial(failing: LlmPurpose, scope_prefix: str = "") -> sqlite3.Connection:
+    conn = load_pack(PACK)
+    derive(conn, _settings(), transport=_FailingPurpose(failing, scope_prefix))
+    return conn
+
+
+def test_partial_first_derive_with_a_finding_is_measured_and_stays_measured() -> None:
+    conn = _first_derive_ending_partial(LlmPurpose.EXTRACT, "extract:doc:")
+    row = conn.execute("SELECT derive_status, first_finding_ms FROM ingest_runs").fetchone()
+    published = conn.execute("SELECT COUNT(*) FROM findings WHERE status = 'published'")
+    assert row["derive_status"] == "partial"
+    assert published.fetchone()[0] > 0
+    assert row["first_finding_ms"] is not None
+    first = tuple(conn.execute(_RUN_TOTALS).fetchone())
+    calls_before = conn.execute("SELECT COUNT(*) FROM llm_calls").fetchone()[0]
+
+    derive(conn, _settings(), transport=ReplayTransport(_recording()))
+    assert conn.execute("SELECT derive_status FROM ingest_runs").fetchone()[0] == "succeeded"
+    assert tuple(conn.execute(_RUN_TOTALS).fetchone()) == first
+    assert conn.execute("SELECT COUNT(*) FROM llm_calls").fetchone()[0] > calls_before
+
+
+def test_partial_derive_without_a_published_finding_is_not_measured() -> None:
+    conn = _first_derive_ending_partial(LlmPurpose.SYNTHESIZE)
+    row = conn.execute("SELECT derive_status, first_finding_ms FROM ingest_runs").fetchone()
+    assert row["derive_status"] == "partial"
+    assert (
+        conn.execute("SELECT COUNT(*) FROM findings WHERE status = 'published'").fetchone()[0] == 0
+    )
+    assert row["first_finding_ms"] is None
+
+
 def test_erasing_a_silent_attendee_removes_the_meeting_extract_cache_row() -> None:
     """F4: participants' labels are in the extract prompt, so they are lineage inputs."""
     from src.contracts import ERASURE_CLOSURE_SQL
