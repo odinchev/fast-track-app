@@ -10,6 +10,7 @@ import re
 from dataclasses import dataclass
 
 _BOM = b"\xef\xbb\xbf"
+_UTF16_BOMS = (b"\xff\xfe", b"\xfe\xff")
 _TERMINATOR = re.compile(r"\r\n|\n|\r")
 
 
@@ -18,6 +19,7 @@ class Decoded:
     text: str
     had_bom: bool
     newline: str  # lf | crlf | cr | mixed | none
+    encoding: str = "utf-8"  # utf-8 | utf-16 | cp1252
 
 
 def decode_strict(data: bytes) -> Decoded | None:
@@ -28,6 +30,23 @@ def decode_strict(data: bytes) -> Decoded | None:
     except UnicodeDecodeError:
         return None
     return Decoded(text=text, had_bom=had_bom, newline=newline_style(text))
+
+
+def decode_spreadsheet(data: bytes) -> Decoded | None:
+    """Decoding for CSV exports: UTF-8 first, then a UTF-16 BOM, then Windows-1252.
+
+    The caller records a warning whenever `encoding` is not utf-8. None when no choice fits.
+    """
+    if (strict := decode_strict(data)) is not None:
+        return strict
+    try:
+        if data.startswith(_UTF16_BOMS):
+            text, encoding = data.decode("utf-16"), "utf-16"  # the BOM picks the byte order
+        else:
+            text, encoding = data.decode("cp1252"), "cp1252"
+    except UnicodeDecodeError:
+        return None
+    return Decoded(text, data.startswith(_UTF16_BOMS), newline_style(text), encoding)
 
 
 def newline_style(text: str) -> str:
@@ -80,26 +99,91 @@ class CsvRecord:
     line_end: int
     raw: str  # exact record text, terminator removed
     fields: tuple[Field, ...]
+    malformed: bool = False  # an unterminated quote; `fields` is a naive split of line 1
+    directive: bool = False  # an Excel `sep=X` line: structure, not data
 
     @property
     def is_blank(self) -> bool:
-        return self.raw == ""
+        """Carries no data: an empty line or a `sep=X` directive."""
+        return self.raw == "" or self.directive
 
     def values(self) -> list[str]:
         return [f.value for f in self.fields]
+
+
+_SEP_LINE = re.compile(r"sep=(.)\Z", re.DOTALL)
+_DELIMITERS = (",", ";", "\t")
+_HEADER_SEPARATORS = re.compile(r"[\s-]+")
+
+
+def normalise_header(cell: str) -> str:
+    """Column name as matched by the loaders: lowercase, trimmed, spaces and hyphens as `_`."""
+    return _HEADER_SEPARATORS.sub("_", cell.strip().casefold())
+
+
+def sep_directive(first_line: str) -> str | None:
+    """The delimiter named by an Excel `sep=X` first line, else None."""
+    m = _SEP_LINE.match(first_line)
+    return m[1] if m and m[1] in _DELIMITERS else None
+
+
+def sniff_delimiter(header_line: str) -> str:
+    """The most frequent of , ; tab outside quotes in the header line (comma on a tie)."""
+    counts = dict.fromkeys(_DELIMITERS, 0)
+    quoted = False
+    for ch in header_line:
+        if ch == '"':
+            quoted = not quoted
+        elif not quoted and ch in counts:
+            counts[ch] += 1
+    best = max(counts.values())
+    return next(d for d in _DELIMITERS if counts[d] == best) if best else ","
+
+
+def csv_dialect(text: str) -> tuple[str, bool]:
+    """(delimiter, has a leading `sep=X` line): the directive wins over sniffing."""
+    lines = split_lines(text)
+    named = sep_directive(lines[0].text) if lines else None
+    body = lines[1:] if named else lines
+    header = next((ln.text for ln in body if ln.text.strip()), "")
+    return named or sniff_delimiter(header), named is not None
+
+
+def header_columns(header_raw: str) -> tuple[str, list[str]]:
+    """(delimiter, normalised column names) of a stored header record."""
+    delimiter = sniff_delimiter(header_raw)
+    records = parse_csv(header_raw, delimiter)
+    return delimiter, [normalise_header(f.value) for f in records[0].fields] if records else []
 
 
 class CsvMalformedError(ValueError):
     """The file ends inside a quoted field."""
 
 
-def parse_csv(text: str) -> list[CsvRecord]:
+def _malformed_first_line(
+    text: str, start: int, ordinal: int, line: int, delimiter: str
+) -> tuple[CsvRecord, int]:
+    """The record for the line where an unterminated quote opened, and where the next begins."""
+    m = _TERMINATOR.search(text, start)
+    end, next_start = (m.start(), m.end()) if m else (len(text), len(text))
+    raw = text[start:end]
+    naive = tuple(Field(v, 0, 0) for v in raw.split(delimiter))
+    return CsvRecord(ordinal, line, line, raw, naive, malformed=True), next_start
+
+
+def parse_csv(
+    text: str, delimiter: str = ",", *, isolate: bool = False, header_ordinal: int = 1
+) -> list[CsvRecord]:
     """RFC 4180: quoted fields may hold commas, doubled quotes and line breaks.
 
     Lenient where the standard is silent: a quote inside an unquoted field is literal and
-    text after a closing quote is appended. An unterminated quoted field raises
-    CsvMalformedError.
+    text after a closing quote is appended. A quoted field that never closes raises
+    CsvMalformedError, or with `isolate` becomes one malformed record holding just the line
+    where the quote opened, and parsing resumes on the next line. Also with `isolate`, a record
+    that spans lines and does not have as many fields as record `header_ordinal` is taken to be
+    a stray quote closed by a later line's quote, and is split the same way.
     """
+    stops = delimiter + "\r\n"
     records: list[CsvRecord] = []
     n = len(text)
     i = 0
@@ -110,6 +194,7 @@ def parse_csv(text: str) -> list[CsvRecord]:
         rec_start = i
         line_start = line
         fields: list[Field] = []
+        unterminated = False
         while True:
             field_start = i
             value: list[str] = []
@@ -140,15 +225,26 @@ def parse_csv(text: str) -> list[CsvRecord]:
                     value.append(ch)
                     i += 1
                 if not closed:
-                    raise CsvMalformedError
-            while i < n and text[i] not in ",\r\n":
+                    if not isolate:
+                        raise CsvMalformedError
+                    unterminated = True
+                    break
+            while i < n and text[i] not in stops:
                 value.append(text[i])
                 i += 1
             fields.append(Field("".join(value), field_start - rec_start, i - rec_start))
-            if i < n and text[i] == ",":
+            if i < n and text[i] == delimiter:
                 i += 1
                 continue
             break
+        width = len(records[header_ordinal - 1].fields) if len(records) >= header_ordinal else 0
+        if isolate and width and line > line_start and len(fields) != width:
+            unterminated = True  # a stray quote closed by a later line's quote
+        if unterminated:
+            record, i = _malformed_first_line(text, rec_start, ordinal, line_start, delimiter)
+            records.append(record)
+            line = line_start + 1
+            continue
         raw = text[rec_start:i]
         line_end = line
         if i < n:  # at a terminator
