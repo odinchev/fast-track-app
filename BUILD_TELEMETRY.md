@@ -115,3 +115,5 @@ answers or numbers from the real pack; counts and durations only.
 | 2026-12-15 | synthetic messy | E2E after the PR #5 review fixes, fresh DB | 0.0512 + Ask x2 | first finding 48.8 s | 19 calls, 6 findings; smoke 0 failed; run-cost 0.79x per record; no pages |
 | 2026-12-15 | synthetic messy | E2E after #17/#18, fresh DB | 0.0527 + 0.029 Ask | first finding 51.2 s | 21 calls, 6 findings; smoke 0 failed; no pages |
 | 2026-12-15 | synthetic messy | E2E after #19, fresh DB | 0.0518 + Ask x2 | first finding 44.4 s | 25 calls, 6 findings; smoke 0 failed; no pages |
+| 2026-12-15 | synthetic messy | **Final**, fresh DB, labels verified | 0.0668 derive + 0.034 Ask | derive 58 s | 6 findings, judge 6/6 pass; human agreement 1.0 on 5; smoke 0 failed; no pages |
+| 2026-12-15 | real pack (local only) | **Final**, fresh DB, default roles | 0.1089 derive + Ask x2 | derive 81 s | 4 findings published; members fail closed (no role file), all other smoke checks pass; 0 quotes rejected at serve; no pages |

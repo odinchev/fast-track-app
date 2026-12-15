@@ -715,7 +715,9 @@ def test_e2_live_gate_exits_2_without_the_pipeline_or_pack(
 
 
 def test_e3_judge_agreement_uses_human_verified_labels_only(pipe: Pipeline) -> None:
-    assert m.judge_agreement(pipe.conn, pipe.golden)["judge_agreement"] is None
+    empty = JudgeSet(pack="messy", items=[])
+    got_empty = m.judge_agreement(pipe.conn, pipe.golden.model_copy(update={"judge": empty}))
+    assert got_empty["judge_agreement"] is None
     links = pipe.golden.links.links
     draft = JudgeSet(pack="messy", items=[JudgeItem(link=links[0].id, human_verdict="fail")])
     got = m.judge_agreement(pipe.conn, pipe.golden.model_copy(update={"judge": draft}))

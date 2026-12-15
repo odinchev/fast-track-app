@@ -87,15 +87,17 @@ AC ids refer to SPEC §14. Branches and owned paths: CLAUDE.md "Ownership" and `
 - [x] Oleg's PR #5 review (6 items): #14, #15, #16 merged; D-86, D-87
 - [x] Oleg's PR #5 approval follow-ups: #17, #18 (D-88)
 - [x] PRD compliance re-run: 5 core gaps fixed in #19 (D-90); known gaps D-89; README works / does not / would not trust
-- [ ] Known gaps that need a person (D-83): judge labels, outside tester, PLAN.md / AGENT_LOG.md / README "what works"
+- [x] Judge labels verified by Oleg (D-91); PLAN.md (Oleg), AGENT_LOG.md, README quick start + "what works"
+- [ ] Known gap that needs a person (D-83): an outside tester
+- [x] Final full runs on both packs (fresh DBs); PR `feat/integration` → `main`
 
 ## Human Tasks for Oleg (Morning)
 1. [ ] Review and approve the open `feat/auth-api` PR on GitHub (it was left open on purpose, D-57). Leave your review comments in the PR.
-2. [ ] Verify the golden eval labels in `evals/` (`evals/golden/messy/` and `evals/golden/lumen/`): flip `status: draft` → `human_verified` where you agree, fix the rest, then re-run the gate.
+2. [x] Verify the golden eval labels (messy done, D-91; lumen drafts stay local) in `evals/` (`evals/golden/messy/` and `evals/golden/lumen/`): flip `status: draft` → `human_verified` where you agree, fix the rest, then re-run the gate.
    - `evals/golden/lumen/` is local only (gitignored, D-69). It is in the main checkout and in the ai-evals worktree.
    - `evals/golden/messy/judge.yaml` is empty: judge agreement and κ stay unmeasured until you add verdicts (see EVALS.md "Where the judge disagreed").
    - Real-pack question A6 ("is every commitment finished?"): the model answered it with citations; the draft label says insufficient evidence. Your call.
-3. [ ] Finalize `PLAN.md` (template in the repo) and `AGENT_LOG.md` (skeleton + data in `BUILD_TELEMETRY.md`), and export the agent sessions for AGENT_LOG.
+3. [ ] Export the agent sessions and link them in AGENT_LOG.md (PLAN.md done; AGENT_LOG.md written). Finalize `PLAN.md` (template in the repo) and `AGENT_LOG.md` (skeleton + data in `BUILD_TELEMETRY.md`), and export the agent sessions for AGENT_LOG.
 4. [ ] Decide on history that still holds client identifiers (no text). Purging needs a force push or a branch deletion, which the agents may not do:
    - The remote branch `feat/ai-evals` (and the `refs/pull/4/*` refs of PR #4) contains commit ad7296f with real-pack record ids and meeting file names. `main` does not (squash merge).
    - `main` history contains two real record ids in an early version of `tests/test_contracts.py` (replaced in 42f4d5f).
@@ -104,6 +106,7 @@ AC ids refer to SPEC §14. Branches and owned paths: CLAUDE.md "Ownership" and `
 8. [x] Delete the real-pack DB the guard hook would not let the agent delete: `e2e_r5_real.db`, `-wal`, `-shm` in the session scratchpad (path in STATUS.md / chat).
 10. [x] Delete the step-8 real-pack DB `m8_lumen.db` (and any `-wal`/`-shm`) in the session scratchpad.
 11. [x] Delete the real-pack ingest-only DB `m9_lumen_ingest.db`.
-12. [ ] Delete the real-pack ingest-only DB `m11_lumen_ingest.db` (and any `-wal`/`-shm`) in the session scratchpad.
+12. [x] Delete the real-pack ingest-only DB `m11_lumen_ingest.db` (and any `-wal`/`-shm`) in the session scratchpad.
+13. [ ] Delete the final real-pack DB `m12_lumen.db` (and any `-wal`/`-shm`) in the session scratchpad.
 9. [x] Branch model decided (D-81): changes an open PR needs land on `feat/integration`; it merges into `main` after approval.
 7. [ ] Machine housekeeping: git 2.28 is too old for pre-commit's pre-push stage (a native hook is used instead); upgrade it. C: has about 4 GB free; the uv and npm caches were moved to F:.

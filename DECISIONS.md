@@ -187,7 +187,7 @@ The first fix for the reload then emptied the map before loading. A request on a
 ## D-83 · Known gaps after the integration bug hunt and PRD review (2026-12-15)
 **Context.** Before the submission, a read-only bug hunt and a PRD compliance review ran on `feat/integration`. Gaps in the 7 core items with a code fix went to `fix/int-*` branches (D-84). The gaps below are recorded, not fixed: each needs a person, or falls outside the 7 core items.
 **Need a person (core items).**
-- **Evals (Core 6).** Every golden label is still `draft`, and `evals/golden/messy/judge.yaml` has no items, so the gate reports judge agreement and κ as skipped. Measuring them needs human labels of judge verdicts, passing and failing ones. Once those exist, agreement and κ should move out of the gate's optional list. Until then, SPEC §14 E3 is not met.
+- **Evals (Core 6).** Every golden label is still `draft`, and `evals/golden/messy/judge.yaml` has no items, so the gate reports judge agreement and κ as skipped. Measuring them needs human labels of judge verdicts, passing and failing ones. Once those exist, agreement and κ should move out of the gate's optional list. Until then, SPEC §14 E3 is not met. → labels verified and judge agreement measured: D-91.
 - **Design (Core 7).** No one outside the team has used the UI for five minutes yet. `DESIGN.md` records only an internal critique.
 **Hand-in files.** `PLAN.md` and `AGENT_LOG.md` are still templates, and the README has no "what works / what does not / what we would not trust yet" section.
 **Messy data not handled yet (beyond the D-84 fixes).**
@@ -281,3 +281,16 @@ The first fix for the reload then emptied the map before loading. A request on a
 - A turn-like line is quarantined, not resolved as a turn, so its words are not evidence.
 - A genuine continuation line that starts with a time and a short phrase ending in `:` is quarantined: loud, never misattributed.
 - A title line above a header still fails that file.
+
+## D-91 · Golden labels verified, judge agreement measured (updates D-83)
+**Context.** Oleg verified the synthetic golden labels in `evals/golden/messy/` (extraction, Broken Links, Ask, probes) and gave judge verdicts. For the verdicts he checked all six judged findings of a fresh messy run (judge v2 passed 6 of 6), with the quotes and both summaries side by side.
+**Decision.**
+- `judge.yaml` holds 5 verdicts, one per golden link (BL1…BL5), all `pass`. A verdict judges the highest-ranked finding that matches its link. The overtime finding shares BL2 with the hires finding, so it has no verdict of its own.
+- Two earlier verdicts were entered against placeholder ids without the candidate content. They were dropped, not mapped to links.
+- Two extraction labels moved from `strategy` to `target`. The recorded model output still says `strategy`, so offline strict-kind F1 is 0.94 (any-kind 1.0). The offline baseline was re-taken with `python -m evals.gate --offline --update-baseline`, because the ground truth changed, not the model. The baseline now also holds judge agreement 1.0 and κ 1.0.
+- One leadership turn in the operations review (routing on track, training soon) stays a negative for now. Oleg judged it a leadership statement, but it has no item label yet: open labelling question.
+**Limits.**
+- All 5 verdicts are passes, so the set holds no failure the judge should catch. κ = 1.0 here only means "no disagreement", not that the judge can tell pass from fail.
+- On BL3, Oleg noted the training finding's leadership summary states as done ("circulated and reviewed") what the quote only promises. He passed it, because it describes the promise.
+- Judge agreement and κ remain in the gate's OPTIONAL set: a run with no verified matches still skips them instead of failing. Making them required is follow-up work for the ai-evals owner.
+- The real-pack labels are local only (D-69) and still drafts.

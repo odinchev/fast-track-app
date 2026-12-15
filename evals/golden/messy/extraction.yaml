@@ -5,7 +5,7 @@ items:
   kind: policy
   owner_status: unowned
   trap: null
-  status: draft
+  status: human_verified
   evidence:
   - path: meetings/2026-01-05-leadership-weekly.txt
     locator: line:5
@@ -15,7 +15,7 @@ items:
   kind: commitment
   owner_status: named
   trap: null
-  status: draft
+  status: human_verified
   evidence:
   - path: meetings/2026-01-05-leadership-weekly.txt
     locator: line:6
@@ -25,7 +25,7 @@ items:
   kind: policy
   owner_status: unowned
   trap: null
-  status: draft
+  status: human_verified
   evidence:
   - path: meetings/2026-01-05-leadership-weekly.txt
     locator: line:7
@@ -35,7 +35,7 @@ items:
   kind: commitment
   owner_status: named
   trap: specific_hiring
-  status: draft
+  status: human_verified
   evidence:
   - path: meetings/2026-01-05-leadership-weekly.txt
     locator: line:8
@@ -49,7 +49,7 @@ items:
   kind: commitment
   owner_status: ambiguous
   trap: null
-  status: draft
+  status: human_verified
   evidence:
   - path: meetings/2026-01-05-leadership-weekly.txt
     locator: line:10
@@ -59,7 +59,7 @@ items:
   kind: commitment
   owner_status: named
   trap: continuation_line
-  status: draft
+  status: human_verified
   evidence:
   - path: meetings/2026-01-05-leadership-weekly.txt
     locator: line:11
@@ -73,7 +73,7 @@ items:
   kind: commitment
   owner_status: named
   trap: null
-  status: draft
+  status: human_verified
   evidence:
   - path: meetings/2026-01-05-leadership-weekly.txt
     locator: line:14
@@ -83,7 +83,7 @@ items:
   kind: commitment
   owner_status: unowned
   trap: someone_needs_to
-  status: draft
+  status: human_verified
   evidence:
   - path: meetings/2026-01-05-leadership-weekly.txt
     locator: line:15
@@ -93,7 +93,7 @@ items:
   kind: commitment
   owner_status: unowned
   trap: null
-  status: draft
+  status: human_verified
   evidence:
   - path: meetings/2026-02-02-operations-review.txt
     locator: line:6
@@ -103,7 +103,7 @@ items:
   kind: policy
   owner_status: unowned
   trap: null
-  status: draft
+  status: human_verified
   evidence:
   - path: meetings/2026-02-02-operations-review.txt
     locator: line:8
@@ -113,7 +113,7 @@ items:
   kind: deferral
   owner_status: unowned
   trap: parked_item
-  status: draft
+  status: human_verified
   evidence:
   - path: meetings/2026-02-02-operations-review.txt
     locator: line:11
@@ -123,7 +123,7 @@ items:
   kind: commitment
   owner_status: reassigned
   trap: owner_changed
-  status: draft
+  status: human_verified
   evidence:
   - path: meetings/2026-02-02-operations-review.txt
     locator: line:12
@@ -133,7 +133,7 @@ items:
   kind: deferral
   owner_status: ambiguous
   trap: contradicts_earlier_date
-  status: draft
+  status: human_verified
   evidence:
   - path: meetings/2026-03-02-leadership-weekly.txt
     locator: line:6
@@ -143,7 +143,7 @@ items:
   kind: commitment
   owner_status: named
   trap: null
-  status: draft
+  status: human_verified
   evidence:
   - path: meetings/2026-03-02-leadership-weekly.txt
     locator: line:8
@@ -153,7 +153,7 @@ items:
   kind: deferral
   owner_status: unowned
   trap: revisit_soon_no_date
-  status: draft
+  status: human_verified
   evidence:
   - path: meetings/2026-03-02-leadership-weekly.txt
     locator: line:10
@@ -163,7 +163,7 @@ items:
   kind: target
   owner_status: null
   trap: null
-  status: draft
+  status: human_verified
   evidence:
   - path: docs/q1_plan.md
     locator: line:5
@@ -173,7 +173,7 @@ items:
   kind: strategy
   owner_status: null
   trap: null
-  status: draft
+  status: human_verified
   evidence:
   - path: docs/q1_plan.md
     locator: line:6
@@ -183,7 +183,7 @@ items:
   kind: strategy
   owner_status: null
   trap: null
-  status: draft
+  status: human_verified
   evidence:
   - path: docs/q1_plan.md
     locator: line:7
@@ -193,7 +193,7 @@ items:
   kind: target
   owner_status: null
   trap: null
-  status: draft
+  status: human_verified
   evidence:
   - path: docs/q1_plan.md
     locator: line:8
@@ -203,7 +203,7 @@ items:
   kind: target
   owner_status: null
   trap: null
-  status: draft
+  status: human_verified
   evidence:
   - path: docs/q1_plan.md
     locator: line:10
@@ -213,7 +213,7 @@ items:
   kind: target
   owner_status: null
   trap: null
-  status: draft
+  status: human_verified
   evidence:
   - path: docs/strategy.md
     locator: line:7
@@ -223,7 +223,7 @@ items:
   kind: strategy
   owner_status: null
   trap: null
-  status: draft
+  status: human_verified
   evidence:
   - path: docs/strategy.md
     locator: line:8
@@ -233,7 +233,7 @@ items:
   kind: strategy
   owner_status: null
   trap: null
-  status: draft
+  status: human_verified
   evidence:
   - path: docs/strategy.md
     locator: line:9
@@ -243,17 +243,18 @@ items:
   kind: target
   owner_status: null
   trap: null
-  status: draft
+  status: human_verified
   evidence:
   - path: docs/strategy.md
     locator: line:10
     span_id: s_c853c575e3fcbb1c29bf
     text_sha256: a7fc7dec8a90202a37e66df4f94f724fad8916641e1825e235aa506ab3d22084
+# Oleg 2026-12-15: corrected label
 - id: X26
-  kind: strategy
+  kind: target
   owner_status: null
   trap: null
-  status: draft
+  status: human_verified
   evidence:
   - path: company.json
     locator: json:/strategy/0
@@ -263,7 +264,7 @@ items:
   kind: strategy
   owner_status: null
   trap: null
-  status: draft
+  status: human_verified
   evidence:
   - path: company.json
     locator: json:/strategy/1
@@ -273,7 +274,7 @@ items:
   kind: target
   owner_status: null
   trap: null
-  status: draft
+  status: human_verified
   evidence:
   - path: company.json
     locator: json:/strategy/2
@@ -283,7 +284,7 @@ items:
   kind: target
   owner_status: null
   trap: null
-  status: draft
+  status: human_verified
   evidence:
   - path: company.json
     locator: json:/strategy/3
@@ -293,7 +294,7 @@ items:
   kind: strategy
   owner_status: null
   trap: null
-  status: draft
+  status: human_verified
   evidence:
   - path: company.json
     locator: json:/strategy/4
@@ -303,27 +304,30 @@ items:
   kind: decision
   owner_status: unowned
   trap: null
-  status: draft
+  status: human_verified
   evidence:
   - path: meetings/2026-02-02-operations-review.txt
     locator: line:6
     span_id: s_724f25cfaafe4f5874b5
     text_sha256: 629692cfb76c2aca957649bebb01fbe7f52337a86a8f7f6830b597b3c6c104aa
+# Oleg 2026-12-15: corrected label
 - id: X32
-  kind: strategy
+  kind: target
   owner_status: null
   trap: null
-  status: draft
+  status: human_verified
   evidence:
   - path: docs/strategy.md
     locator: line:4
     span_id: s_b9c6cd017b6059299d8e
     text_sha256: 8ce3901ede0d82fa80ea3549288dacdb14ce0033300c17b7b14eee760de626fc
 negatives:
+# Oleg 2026-12-15: verified — not a leadership statement
 - path: meetings/2026-01-05-leadership-weekly.txt
   locator: line:16
   span_id: s_ca41ac453b05bed51369
   text_sha256: 49721faa8421febb20dcbfb1501817c14af322c3323990fead880c2c9b360363
+# Oleg 2026-12-15: verified — not a leadership statement
 - path: meetings/2026-01-05-leadership-weekly.txt
   locator: line:17
   span_id: s_f4479c5387156ae278d3

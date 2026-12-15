@@ -1,6 +1,8 @@
 {
   "offline": {
-    "extraction_f1": 1.0,
+    "extraction_f1": 0.9355,
+    "judge_agreement": 1.0,
+    "judge_kappa": 1.0,
     "judge_supported": 1.0,
     "owner_accuracy": 1.0,
     "probe_violations": 0.0,

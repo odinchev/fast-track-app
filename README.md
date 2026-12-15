@@ -11,6 +11,27 @@ serves the app with a local sign-in.
 - UI design: [DESIGN.md](DESIGN.md) and `design/`
 - Where the build stands: [STATUS.md](STATUS.md), [TASKS.md](TASKS.md)
 
+## Quick start (about 5 minutes on the synthetic pack)
+
+You need [uv](https://docs.astral.sh/uv/), Node 20+ and an Anthropic API key. On Windows, use Git Bash.
+
+```sh
+git clone <this repository> && cd fast-track-app
+cp .env.example .env          # then open .env and set ANTHROPIC_API_KEY=...
+./run.sh tests/packs/messy    # installs, ingests, derives (~$0.05-0.07, about a minute), then serves
+```
+
+1. Wait for `Uvicorn running on http://127.0.0.1:8000`. Above it, the terminal prints one
+   password per account (`ceo@example.com`, `coach@example.com`, `member1@example.com`,
+   `member2@example.com`). They are new at every start.
+2. Open http://localhost:8000 and sign in as `ceo@example.com`.
+3. Look at **Broken Links**: each finding quotes leadership and the team word for word. Click a
+   quote to open its source. Try **Ask**, for example "Did the promised warehouse hires arrive?".
+4. Sign out and sign in as `member1@example.com`: a team member sees only their own answers.
+5. Stop with Ctrl-C.
+
+If something goes wrong, see [Troubleshooting](#troubleshooting).
+
 ## What works, what does not, and what we would not trust yet
 
 **Works** (verified end to end on the synthetic pack and the real pack, 2026-12-15):
@@ -19,13 +40,13 @@ serves the app with a local sign-in.
 - **Broken Links.** Ranked, with both sides quoted word for word. Every quote is re-verified when served and opens its source.
 - **Ask.** Every sentence cites exact spans; otherwise it says the evidence is not there, or declines.
 - **Roles.** CEO, coach and team member, enforced on the server.
-- **Erasure.** `python -m src.pipeline erase <person_id>` removes a person's raw data and everything derived from it, and a check verifies the result through lineage.
+- **Erasure.** `uv run python -m src.pipeline erase <person_id>` removes a person's raw data and everything derived from it, and a check verifies the result through lineage.
 - **Evals.** The offline eval gate runs in CI on every pull request, plus a live gate when the API key is available.
 - **Observability.** A trace id on every request, the cost and latency of every answer, and five paging rules (D-72, D-85, D-86).
-- **Measured cost to process one company and time to the first finding:** about $0.05 and 50 s on the synthetic pack, about $0.10 and 76 s on the real pack (BUILD_TELEMETRY.md).
+- **Measured cost to process one company and time to the first finding:** $0.05-0.07 and 45-60 s on the synthetic pack, about $0.11 and 76-81 s on the real pack (BUILD_TELEMETRY.md).
 
 **Does not work yet:**
-- **Judge not checked against people.** The LLM judge has not been checked against human labels: the golden labels are drafts, and judge agreement is not measured yet (D-83).
+- **Judge checked on one small set only.** On the synthetic pack, 5 human verdicts agree with the judge (agreement 1.0). All 5 are passes, so the set has no failure the judge should have caught, and κ = 1.0 says little. The real-pack labels are still drafts (D-91).
 - **No outside user test.** Nobody outside the team has used the UI (DESIGN.md).
 - **Findings arrive together.** All findings are published at the end of the derive, so the time to the first finding equals the derive time.
 - **Messy-data gaps.** Some messy shapes are still rejected or lost; they are listed in D-83 and D-89.
@@ -52,10 +73,11 @@ serves the app with a local sign-in.
 ## Run it
 
 ```sh
-uv sync
-sh scripts/install_git_hooks.sh          # pre-commit and pre-push checks (contributors)
 ./run.sh tests/packs/messy               # the synthetic pack; or ./run.sh <path to a real pack>
+./run.sh <pack> --rebuild                # start from a fresh database
 ```
+
+Contributors also run `uv sync` and `sh scripts/install_git_hooks.sh` (pre-commit and pre-push checks).
 
 `run.sh` does, in order:
 
@@ -63,8 +85,8 @@ sh scripts/install_git_hooks.sh          # pre-commit and pre-push checks (contr
 2. Ingests the pack. It skips when the database already holds this pack. `--rebuild` starts a
    fresh database. A database from the previous schema version is upgraded in place (everyone
    signs in again; erasures stay); a database from an unknown version is refused (D-80).
-3. Derives the findings. This step calls the Claude API: about $0.07 and one minute on the
-   synthetic pack.
+3. Derives the findings. This step calls the Claude API: $0.05-0.07 and about a minute on the
+   synthetic pack, about $0.10 and 80 seconds on a real one.
 4. Starts the local OIDC provider on `:5556` and the app on http://localhost:8000.
 
 On Windows, run it from Git Bash. Stop it with Ctrl-C. If the shell is killed hard, the
@@ -111,6 +133,20 @@ and signing keys are generated fresh at every boot. Sessions end after 30 minute
 Configuration (all optional): `FT_DB_PATH` (default `var/fasttrack.db`), `FT_RUN_BUDGET_USD`,
 `FT_APP_BASE_URL`, `FT_OIDC_ISSUER`, `FT_IDP_PORT`, `FT_ROLE_MAP`, `FT_SESSION_IDLE_MINUTES`,
 `FT_TRUST_FORWARDED_FOR` (only behind a proxy you control). See `src/contracts.py` `Settings`.
+
+## Troubleshooting
+
+- **`ANTHROPIC_API_KEY` missing:** the derive step fails with no findings. Put the key in `.env` (see `.env.example`)
+  or export it in the shell.
+- **The run stops with exit code 2 at ingest:** the database holds another pack, or an older copy of this one. Add
+  `--rebuild`, or set `FT_DB_PATH` to a new file.
+- **Port 8000 or 5556 already in use:** an earlier run is still running (for example after the
+  shell was closed). Stop the processes on those ports and start again.
+- **"I don't know the password":** passwords are new at every start and printed once, just above
+  the `Uvicorn running` line. Set `FT_IDP_PASSWORD_CEO` (and the others) to choose your own.
+- **Team members cannot sign in on a real pack:** that is on purpose until you write a role file
+  (see "Run it").
+- **`run.sh` does not start on Windows:** run it from Git Bash, not PowerShell or cmd.
 
 ## Other commands
 
