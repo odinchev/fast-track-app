@@ -612,6 +612,17 @@ def test_a8_debug_sdk_logging_is_refused(monkeypatch: pytest.MonkeyPatch) -> Non
         AnthropicTransport(None)._client()
 
 
+def test_a8_derive_cli_keeps_http_libraries_quiet(tmp_path: Path) -> None:
+    """`python -m src.ai derive` logs TraceEvent lines only: no library request lines."""
+    import logging
+
+    from src.ai.__main__ import main
+
+    assert main(["derive", "--db", str(tmp_path / "empty.db")]) == 2  # no ingest run yet
+    for name in ("httpx", "httpx2", "httpcore", "anthropic"):
+        assert logging.getLogger(name).getEffectiveLevel() >= logging.WARNING, name
+
+
 def test_a8_trace_logs_hold_no_text(pipe: Pipeline, caplog: pytest.LogCaptureFixture) -> None:
     conn = _fresh_copy(pipe)
     caplog.set_level("INFO", logger="ft.trace")
@@ -868,9 +879,11 @@ def test_sdk_client_has_timeouts_and_one_transport_factory(monkeypatch: pytest.M
     AnthropicTransport("k")._client()
     assert seen["max_retries"] == 2
     assert seen["timeout"] is not None
+    # Only src/ai/client.py may read the Anthropic key. Other SecretStr settings (session and
+    # OIDC client secrets in src/api, src/idp) are read where they are used.
     for path in (ROOT / "src").rglob("*.py"):
-        if path.name != "client.py" and path.parent.name in {"ai", "api"}:
-            assert "get_secret_value" not in path.read_text(encoding="utf-8"), path.name
+        if path.relative_to(ROOT).as_posix() not in {"src/ai/client.py", "src/contracts.py"}:
+            assert "anthropic_api_key" not in path.read_text(encoding="utf-8"), path.name
 
 
 def test_survey_stats_question_text_comes_from_the_safe_view(pipe: Pipeline) -> None:
