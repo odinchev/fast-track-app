@@ -38,6 +38,10 @@ answers or numbers from the real pack; counts and durations only.
 | 2026-12-15 | pipeline-worker (Sonnet 5.5) | fix/int-pipeline: P1-P8 + erasure follow-up | 32.2 min, 53 tool calls | 130k tokens | PR #10, 24 tests, CI green, merged |
 | 2026-12-15 | ai-evals-worker (Sonnet 5.5) | PR #5 review: run measurements after a failed re-derive | n/a | 136k tokens (cumulative) | PR #14, 2 tests, CI green, merged |
 | 2026-12-15 | pipeline-worker (Sonnet 5.5) | PR #5 review: items 1-4 (erasure crash, header width, damaged UTF-8, swallowed rows) | 14.1 min, 10 tool calls | 149k tokens (cumulative) | PR #16, 5 tests, CI green, merged |
+| 2026-12-15 | ai-evals-worker (Sonnet 5.5) | PR #5 approval follow-up: partial runs measured | n/a | 148k tokens (cumulative) | PR #17, 2 tests, CI green, merged |
+| 2026-12-15 | pipeline-worker (Sonnet 5.5) | PR #5 approval follow-ups (malformed-row erasure, cp1252 tolerance) | 12.0 min, 8 tool calls | 161k tokens (cumulative) | PR #18, 2 tests, CI green, merged |
+| 2026-12-15 | PRD reviewer (Opus 5.5, high) | PRD compliance re-run at b386e3f, read-only, 43 stress variants, 170 erasures | 9.2 min, 64 tool calls | 182k tokens | Core 2/3/4 met; 5 core gaps (3 erasure misses) |
+| 2026-12-15 | pipeline-worker (Sonnet 5.5) | 5 core gaps from the re-run | 13.4 min, 12 tool calls | 182k tokens (cumulative) | PR #19, 6 tests, CI green, merged |
 ## Harness catches (bad output stopped before review)
 | When | Gate | What it caught | Fixed by |
 |---|---|---|---|
@@ -86,6 +90,7 @@ answers or numbers from the real pack; counts and durations only.
 | 2026-12-15 | PR #3 round 6 (57dc4fe, 372f17a); PR #5 3e380c3 | green ×4 each, live gate passed on PR #5 | open |
 | 2026-12-15 | PRs #8-#13 (integration fixes + Observability); PR #5 54b359c | green ×4 each | merged into feat/integration; PR #5 open |
 | 2026-12-15 | PRs #14-#16 (Oleg's PR #5 review) | green ×4 each | merged into feat/integration |
+| 2026-12-15 | PR #5 approved and merged into main by Oleg (48df838); PRs #17-#19 | green ×4 each | merged into feat/integration |
 
 ## Model spend (product runs)
 | When | Pack | Stage | Cost USD | Wall time | Notes |
@@ -108,3 +113,5 @@ answers or numbers from the real pack; counts and durations only.
 | 2026-12-15 | synthetic messy | **Step 8**, fresh DB, run.sh + smoke | **0.0506** derive + 0.0283 Ask x2 | **first finding 52.6 s** after ingest start; derive 52.7 s | 21 calls, 6 findings, 0 quotes rejected; smoke 0 failed; Ask p95 9.9 s; re-derive kept the figures |
 | 2026-12-15 | real pack (local only) | **Step 8**, fresh DB, run.sh + smoke, default roles | **0.1049** derive + 0.0324 Ask x2 | **first finding 76.4 s** after ingest start; derive 76.4 s | 21 calls, 5 findings, 1 model quote rejected at derive; leadership checks pass, members 401 (fail closed); Ask 11.7 s server-side |
 | 2026-12-15 | synthetic messy | E2E after the PR #5 review fixes, fresh DB | 0.0512 + Ask x2 | first finding 48.8 s | 19 calls, 6 findings; smoke 0 failed; run-cost 0.79x per record; no pages |
+| 2026-12-15 | synthetic messy | E2E after #17/#18, fresh DB | 0.0527 + 0.029 Ask | first finding 51.2 s | 21 calls, 6 findings; smoke 0 failed; no pages |
+| 2026-12-15 | synthetic messy | E2E after #19, fresh DB | 0.0518 + Ask x2 | first finding 44.4 s | 25 calls, 6 findings; smoke 0 failed; no pages |

@@ -85,6 +85,8 @@ AC ids refer to SPEC §14. Branches and owned paths: CLAUDE.md "Ownership" and `
 - [x] Local + E2E + CI green; step-8 measurements on both packs (fresh DBs)
 - [x] Observability completed (#13, D-85): server-error rule over all requests
 - [x] Oleg's PR #5 review (6 items): #14, #15, #16 merged; D-86, D-87
+- [x] Oleg's PR #5 approval follow-ups: #17, #18 (D-88)
+- [x] PRD compliance re-run: 5 core gaps fixed in #19 (D-90); known gaps D-89; README works / does not / would not trust
 - [ ] Known gaps that need a person (D-83): judge labels, outside tester, PLAN.md / AGENT_LOG.md / README "what works"
 
 ## Human Tasks for Oleg (Morning)
@@ -101,6 +103,7 @@ AC ids refer to SPEC §14. Branches and owned paths: CLAUDE.md "Ownership" and `
 6. [x] Review draft PR #5 (`feat/integration`): approved and merged into `main` by Oleg (48df838).
 8. [x] Delete the real-pack DB the guard hook would not let the agent delete: `e2e_r5_real.db`, `-wal`, `-shm` in the session scratchpad (path in STATUS.md / chat).
 10. [x] Delete the step-8 real-pack DB `m8_lumen.db` (and any `-wal`/`-shm`) in the session scratchpad.
-11. [ ] Delete the real-pack ingest-only DB `m9_lumen_ingest.db` (and any `-wal`/`-shm`) in the session scratchpad.
+11. [x] Delete the real-pack ingest-only DB `m9_lumen_ingest.db`.
+12. [ ] Delete the real-pack ingest-only DB `m11_lumen_ingest.db` (and any `-wal`/`-shm`) in the session scratchpad.
 9. [x] Branch model decided (D-81): changes an open PR needs land on `feat/integration`; it merges into `main` after approval.
 7. [ ] Machine housekeeping: git 2.28 is too old for pre-commit's pre-push stage (a native hook is used instead); upgrade it. C: has about 4 GB free; the uv and npm caches were moved to F:.

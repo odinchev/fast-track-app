@@ -268,3 +268,16 @@ The first fix for the reload then emptied the map before loading. A request on a
 - Meeting dates in words with an ordinal, or with a time, are rejected when the file name has no date.
 - A decimal-comma score (`9,0`) is rejected.
 - A run completed after a failed derive counts the failed attempt's cost but not its time.
+
+## D-90 · Core gaps from the PRD compliance re-review (updates D-10, D-89)
+**Context.** The re-review (D-89) found five gaps in Core 1 and Core 5. In three of them, erasure verification passed while a person's own words stayed in `raw_records`. All five are fixed in PR #19, each with a test that fails without the fix.
+**Decision.**
+- **Erasure finds the name in a malformed own row.** When a person's own people row is malformed, erasure takes their name from the row's naive split. The speaker and attendee scrubs then run.
+- **Turn-like lines are never credited to the previous speaker** (updates D-10). A line that starts like a turn but is not one (`09:03 Name:`, `(09:04) Name:`, `[09:06] Name -`) is quarantined with the name as its erasure hint.
+- **Lines after an uncredited turn follow it.** They carry that turn's name hint, so erasing the person removes them.
+- **A renamed answer text column is loud.** An answers file with no `answer_text` column but with unknown columns raises a `csv.missing_column` warning, and the run is `partial`.
+- **Junk above a CSV header is skipped.** Whitespace-only and delimiter-only lines above the header count as structure.
+**Limits.**
+- A turn-like line is quarantined, not resolved as a turn, so its words are not evidence.
+- A genuine continuation line that starts with a time and a short phrase ending in `:` is quarantined: loud, never misattributed.
+- A title line above a header still fails that file.
