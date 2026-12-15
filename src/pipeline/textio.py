@@ -11,6 +11,9 @@ from dataclasses import dataclass
 
 _BOM = b"\xef\xbb\xbf"
 _UTF16_BOMS = (b"\xff\xfe", b"\xfe\xff")
+_UTF8_MULTIBYTE = re.compile(
+    rb"[\xc2-\xdf][\x80-\xbf]|[\xe0-\xef][\x80-\xbf]{2}|[\xf0-\xf4][\x80-\xbf]{3}"
+)
 _TERMINATOR = re.compile(r"\r\n|\n|\r")
 
 
@@ -33,7 +36,8 @@ def decode_strict(data: bytes) -> Decoded | None:
 
 
 def decode_spreadsheet(data: bytes) -> Decoded | None:
-    """Decoding for CSV exports: UTF-8 first, then a UTF-16 BOM, then Windows-1252.
+    """Decoding for CSV exports: UTF-8 first, then a UTF-16 BOM, then Windows-1252 (only when
+    the bytes hold no valid UTF-8 multi-byte sequence).
 
     The caller records a warning whenever `encoding` is not utf-8. None when no choice fits.
     """
@@ -42,6 +46,8 @@ def decode_spreadsheet(data: bytes) -> Decoded | None:
     try:
         if data.startswith(_UTF16_BOMS):
             text, encoding = data.decode("utf-16"), "utf-16"  # the BOM picks the byte order
+        elif _UTF8_MULTIBYTE.search(data):
+            return None  # UTF-8 with damage: reading it as cp1252 would turn names into mojibake
         else:
             text, encoding = data.decode("cp1252"), "cp1252"
     except UnicodeDecodeError:
@@ -171,17 +177,43 @@ def _malformed_first_line(
     return CsvRecord(ordinal, line, line, raw, naive, malformed=True), next_start
 
 
-def parse_csv(
-    text: str, delimiter: str = ",", *, isolate: bool = False, header_ordinal: int = 1
-) -> list[CsvRecord]:
+def _is_whole_record(line: str, delimiter: str, width: int) -> bool:
+    try:
+        records = parse_csv(line, delimiter)
+    except CsvMalformedError:
+        return False
+    return len(records) == 1 and len(records[0].fields) == width
+
+
+def _looks_like_swallowed_rows(raw: str, delimiter: str, width: int) -> bool:
+    """True when a multi-line record is probably a stray quote that ate the rows after it.
+
+    The simplest safe test: some later line of the record is, on its own, a complete record of
+    the header's width. A real multi-line answer rarely has exactly that many delimiters on one
+    continuation line; when it does, the cost is a loud quarantine, never a silent merge.
+    """
+    return width > 1 and any(
+        _is_whole_record(line, delimiter, width) for line in _TERMINATOR.split(raw)[1:]
+    )
+
+
+def _header_width(records: list[CsvRecord]) -> int:
+    """Field count of the first record that is neither blank nor an Excel `sep=X` line."""
+    first = next(
+        (r for r in records if r.raw and not (r.ordinal == 1 and sep_directive(r.raw))), None
+    )
+    return len(first.fields) if first else 0
+
+
+def parse_csv(text: str, delimiter: str = ",", *, isolate: bool = False) -> list[CsvRecord]:
     """RFC 4180: quoted fields may hold commas, doubled quotes and line breaks.
 
     Lenient where the standard is silent: a quote inside an unquoted field is literal and
     text after a closing quote is appended. A quoted field that never closes raises
     CsvMalformedError, or with `isolate` becomes one malformed record holding just the line
     where the quote opened, and parsing resumes on the next line. Also with `isolate`, a record
-    that spans lines and does not have as many fields as record `header_ordinal` is taken to be
-    a stray quote closed by a later line's quote, and is split the same way.
+    that spans lines and either has a different field count from the header or contains a later
+    line that is itself a whole record is taken to be a stray quote, and is split the same way.
     """
     stops = delimiter + "\r\n"
     records: list[CsvRecord] = []
@@ -237,8 +269,16 @@ def parse_csv(
                 i += 1
                 continue
             break
-        width = len(records[header_ordinal - 1].fields) if len(records) >= header_ordinal else 0
-        if isolate and width and line > line_start and len(fields) != width:
+        width = _header_width(records)
+        if (
+            isolate
+            and width
+            and line > line_start
+            and (
+                len(fields) != width
+                or _looks_like_swallowed_rows(text[rec_start:i], delimiter, width)
+            )
+        ):
             unterminated = True  # a stray quote closed by a later line's quote
         if unterminated:
             record, i = _malformed_first_line(text, rec_start, ordinal, line_start, delimiter)
