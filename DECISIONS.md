@@ -245,5 +245,15 @@ The first fix for the reload then emptied the map before loading. A request on a
 - **Run measurements.** A run is measured once a derive has succeeded: only a succeeded derive writes `first_finding_ms`, and a later failure cannot undo it. A run completed after a failed or partial derive is measured as the ingest's duration plus the completing derive's own time, so idle time between attempts is never counted.
 **Limits.**
 - A genuine multi-line answer whose continuation line has exactly the header's number of fields is quarantined: loud, never merged.
-- A Windows-1252 file whose bytes happen to form a UTF-8 sequence is rejected.
-- A first derive that ends `partial` gets its time to first finding from the derive that completes it. If that derive mostly replays the cache, the figure is lower than the real wait.
+- A Windows-1252 file whose bytes happen to form a UTF-8 sequence is rejected. → *Relaxed by D-88.*
+- A first derive that ends `partial` gets its time to first finding from the derive that completes it. If that derive mostly replays the cache, the figure is lower than the real wait. → *Replaced by D-88.*
+
+## D-88 · Follow-ups from Oleg's approval of PR #5 (updates D-87)
+**Context.** Oleg approved PR #5 at 3dce9fe and merged it into `main`. He left three non-blocking items, fixed in PRs #17 and #18, each with a test that fails without the fix.
+**Decision.**
+- **Erasure reaches malformed rows (privacy).** When an erased person's id sits in another person's malformed people row, it is now blanked. The row's cell offsets cannot be trusted, so every cell equal to the id is blanked; normal rows keep the exact cell edit.
+- **A more forgiving Windows-1252 fallback.** A file is refused as damaged UTF-8 only when at least half of its bytes ≥ 0x80 form valid UTF-8 sequences. A cp1252 file with an accidental pair (`ß` before a closing curly quote) now loads, with a warning. A UTF-8 file with a stray byte is still rejected.
+- **Partial runs are measured.** A derive that ends `partial` and published a finding records the run's measurements: the company did get its first verified finding then (D-42). A failed derive never records them. Measured still means `first_finding_ms` is set, and no later derive overwrites it.
+**Limits.**
+- A UTF-8 file in which more than half of the high bytes are damaged is read as cp1252, with a warning.
+- In a malformed row, a free-text cell that is exactly the erased id is blanked too.
