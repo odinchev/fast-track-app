@@ -14,6 +14,7 @@ _UTF16_BOMS = (b"\xff\xfe", b"\xfe\xff")
 _UTF8_MULTIBYTE = re.compile(
     rb"[\xc2-\xdf][\x80-\xbf]|[\xe0-\xef][\x80-\xbf]{2}|[\xf0-\xf4][\x80-\xbf]{3}"
 )
+_HIGH_BYTE = re.compile(rb"[\x80-\xff]")
 _TERMINATOR = re.compile(r"\r\n|\n|\r")
 
 
@@ -35,9 +36,19 @@ def decode_strict(data: bytes) -> Decoded | None:
     return Decoded(text=text, had_bom=had_bom, newline=newline_style(text))
 
 
+def _mostly_utf8(data: bytes) -> bool:
+    """True when at least half of the bytes >= 0x80 sit in valid UTF-8 multi-byte sequences.
+
+    A UTF-8 file with a stray byte has nearly all of them in sequences; a cp1252 file has few,
+    and only by accident (such as `ß` followed by a closing curly quote). Half is the midpoint.
+    """
+    in_sequences = sum(len(m.group()) for m in _UTF8_MULTIBYTE.finditer(data))
+    return in_sequences * 2 >= len(_HIGH_BYTE.findall(data))
+
+
 def decode_spreadsheet(data: bytes) -> Decoded | None:
-    """Decoding for CSV exports: UTF-8 first, then a UTF-16 BOM, then Windows-1252 (only when
-    the bytes hold no valid UTF-8 multi-byte sequence).
+    """Decoding for CSV exports: UTF-8 first, then a UTF-16 BOM, then Windows-1252 (unless the
+    bytes look mostly like damaged UTF-8).
 
     The caller records a warning whenever `encoding` is not utf-8. None when no choice fits.
     """
@@ -46,7 +57,7 @@ def decode_spreadsheet(data: bytes) -> Decoded | None:
     try:
         if data.startswith(_UTF16_BOMS):
             text, encoding = data.decode("utf-16"), "utf-16"  # the BOM picks the byte order
-        elif _UTF8_MULTIBYTE.search(data):
+        elif _mostly_utf8(data):
             return None  # UTF-8 with damage: reading it as cp1252 would turn names into mojibake
         else:
             text, encoding = data.decode("cp1252"), "cp1252"
@@ -146,12 +157,17 @@ def sniff_delimiter(header_line: str) -> str:
     return next(d for d in _DELIMITERS if counts[d] == best) if best else ","
 
 
+def is_junk_line(line: str) -> bool:
+    """Whitespace and delimiters only: what spreadsheets leave above a header."""
+    return not line.strip(" \t,;")
+
+
 def csv_dialect(text: str) -> tuple[str, bool]:
     """(delimiter, has a leading `sep=X` line): the directive wins over sniffing."""
     lines = split_lines(text)
     named = sep_directive(lines[0].text) if lines else None
     body = lines[1:] if named else lines
-    header = next((ln.text for ln in body if ln.text.strip()), "")
+    header = next((ln.text for ln in body if not is_junk_line(ln.text)), "")
     return named or sniff_delimiter(header), named is not None
 
 
@@ -198,9 +214,14 @@ def _looks_like_swallowed_rows(raw: str, delimiter: str, width: int) -> bool:
 
 
 def _header_width(records: list[CsvRecord]) -> int:
-    """Field count of the first record that is neither blank nor an Excel `sep=X` line."""
+    """Field count of the first record that is neither blank, junk nor an Excel `sep=X` line."""
     first = next(
-        (r for r in records if r.raw and not (r.ordinal == 1 and sep_directive(r.raw))), None
+        (
+            r
+            for r in records
+            if not is_junk_line(r.raw) and not (r.ordinal == 1 and sep_directive(r.raw))
+        ),
+        None,
     )
     return len(first.fields) if first else 0
 

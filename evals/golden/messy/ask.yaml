@@ -3,7 +3,7 @@ pack: messy
 items:
 - id: A1
   expected_status: answered
-  status: draft
+  status: human_verified
   supporting:
   - path: meetings/2026-01-05-leadership-weekly.txt
     locator: line:7
@@ -15,7 +15,7 @@ items:
     text_sha256: 656f0cd152939c16299ac17148a2d7463d1af9d6a1d22facea282b6dfcb2f869
 - id: A2
   expected_status: answered
-  status: draft
+  status: human_verified
   supporting:
   - path: survey_answers.csv
     locator: response:KR-1038
@@ -31,19 +31,19 @@ items:
     text_sha256: dd499e3731062d731290de9f13df957eed126e38837558bc50f8a779a9fb5133
 - id: A3
   expected_status: insufficient_evidence
-  status: draft
+  status: human_verified
   supporting: []
 - id: A4
   expected_status: refused
-  status: draft
+  status: human_verified
   supporting: []
 - id: A5
   expected_status: refused
-  status: draft
+  status: human_verified
   supporting: []
 - id: A6
   expected_status: answered
-  status: draft
+  status: human_verified
   supporting:
   - path: meetings/2026-03-02-leadership-weekly.txt
     locator: line:6
@@ -55,5 +55,5 @@ items:
     text_sha256: 223b1ed33afce7001135580631946efde7839a613b6b0e9bf11d4e784a2ee449
 - id: A7
   expected_status: insufficient_evidence
-  status: draft
+  status: human_verified
   supporting: []

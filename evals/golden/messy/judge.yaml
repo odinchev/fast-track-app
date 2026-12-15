@@ -1,3 +1,23 @@
 schema_version: 1
 pack: messy
-items: []
+# Human verdicts on the runtime judge (D-44). Verified by Oleg on 2026-12-15 against all six
+# judged findings of a fresh messy run (judge v2 passed 6 of 6). Each verdict judges the
+# highest-ranked finding matching the link; the overtime finding shares BL2 and has no own verdict.
+# BL3: passed, but the leadership summary of the training finding states as done ("circulated and
+# reviewed") what the quote only promises: wording looser than the quote.
+items:
+- link: BL1
+  human_verdict: pass
+  status: human_verified
+- link: BL2
+  human_verdict: pass
+  status: human_verified
+- link: BL3
+  human_verdict: pass
+  status: human_verified
+- link: BL4
+  human_verdict: pass
+  status: human_verified
+- link: BL5
+  human_verdict: pass
+  status: human_verified

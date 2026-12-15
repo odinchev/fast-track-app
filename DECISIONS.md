@@ -187,7 +187,7 @@ The first fix for the reload then emptied the map before loading. A request on a
 ## D-83 · Known gaps after the integration bug hunt and PRD review (2026-12-15)
 **Context.** Before the submission, a read-only bug hunt and a PRD compliance review ran on `feat/integration`. Gaps in the 7 core items with a code fix went to `fix/int-*` branches (D-84). The gaps below are recorded, not fixed: each needs a person, or falls outside the 7 core items.
 **Need a person (core items).**
-- **Evals (Core 6).** Every golden label is still `draft`, and `evals/golden/messy/judge.yaml` has no items, so the gate reports judge agreement and κ as skipped. Measuring them needs human labels of judge verdicts, passing and failing ones. Once those exist, agreement and κ should move out of the gate's optional list. Until then, SPEC §14 E3 is not met.
+- **Evals (Core 6).** Every golden label is still `draft`, and `evals/golden/messy/judge.yaml` has no items, so the gate reports judge agreement and κ as skipped. Measuring them needs human labels of judge verdicts, passing and failing ones. Once those exist, agreement and κ should move out of the gate's optional list. Until then, SPEC §14 E3 is not met. → labels verified and judge agreement measured: D-91.
 - **Design (Core 7).** No one outside the team has used the UI for five minutes yet. `DESIGN.md` records only an internal critique.
 **Hand-in files.** `PLAN.md` and `AGENT_LOG.md` are still templates, and the README has no "what works / what does not / what we would not trust yet" section.
 **Messy data not handled yet (beyond the D-84 fixes).**
@@ -245,5 +245,52 @@ The first fix for the reload then emptied the map before loading. A request on a
 - **Run measurements.** A run is measured once a derive has succeeded: only a succeeded derive writes `first_finding_ms`, and a later failure cannot undo it. A run completed after a failed or partial derive is measured as the ingest's duration plus the completing derive's own time, so idle time between attempts is never counted.
 **Limits.**
 - A genuine multi-line answer whose continuation line has exactly the header's number of fields is quarantined: loud, never merged.
-- A Windows-1252 file whose bytes happen to form a UTF-8 sequence is rejected.
-- A first derive that ends `partial` gets its time to first finding from the derive that completes it. If that derive mostly replays the cache, the figure is lower than the real wait.
+- A Windows-1252 file whose bytes happen to form a UTF-8 sequence is rejected. → *Relaxed by D-88.*
+- A first derive that ends `partial` gets its time to first finding from the derive that completes it. If that derive mostly replays the cache, the figure is lower than the real wait. → *Replaced by D-88.*
+
+## D-88 · Follow-ups from Oleg's approval of PR #5 (updates D-87)
+**Context.** Oleg approved PR #5 at 3dce9fe and merged it into `main`. He left three non-blocking items, fixed in PRs #17 and #18, each with a test that fails without the fix.
+**Decision.**
+- **Erasure reaches malformed rows (privacy).** When an erased person's id sits in another person's malformed people row, it is now blanked. The row's cell offsets cannot be trusted, so every cell equal to the id is blanked; normal rows keep the exact cell edit.
+- **A more forgiving Windows-1252 fallback.** A file is refused as damaged UTF-8 only when at least half of its bytes ≥ 0x80 form valid UTF-8 sequences. A cp1252 file with an accidental pair (`ß` before a closing curly quote) now loads, with a warning. A UTF-8 file with a stray byte is still rejected.
+- **Partial runs are measured.** A derive that ends `partial` and published a finding records the run's measurements: the company did get its first verified finding then (D-42). A failed derive never records them. Measured still means `first_finding_ms` is set, and no later derive overwrites it.
+**Limits.**
+- A UTF-8 file in which more than half of the high bytes are damaged is read as cp1252, with a warning.
+- In a malformed row, a free-text cell that is exactly the erased id is blanked too.
+
+## D-89 · Known gaps from the PRD compliance re-review (updates D-83)
+**Context.** A second read-only PRD compliance review ran on `feat/integration` at b386e3f, with 43 synthetic stress variants and 170 erasure runs. The gaps in core items went to the pipeline worker (D-90). Core 6 (human judge labels) and Core 7 (an outside tester) still need a person; Oleg is labelling. The rest are recorded here, not fixed.
+**Known gaps.**
+- Meetings and documents are strict UTF-8 only. A cp1252 or UTF-16 meeting file is rejected whole, unlike the CSVs.
+- One damaged UTF-8 byte rejects the whole answers file, so the run fails. This is loud, and deliberate (D-87, D-88).
+- `question_id` case is not normalised: an answer to `q-1` for a question `Q-1` is rejected.
+- At ingest, a manager id written in another case is dropped as an unknown manager. Erasure already handles that case.
+- Meeting dates in words with an ordinal, or with a time, are rejected when the file name has no date.
+- A decimal-comma score (`9,0`) is rejected.
+- A run completed after a failed derive counts the failed attempt's cost but not its time.
+
+## D-90 · Core gaps from the PRD compliance re-review (updates D-10, D-89)
+**Context.** The re-review (D-89) found five gaps in Core 1 and Core 5. In three of them, erasure verification passed while a person's own words stayed in `raw_records`. All five are fixed in PR #19, each with a test that fails without the fix.
+**Decision.**
+- **Erasure finds the name in a malformed own row.** When a person's own people row is malformed, erasure takes their name from the row's naive split. The speaker and attendee scrubs then run.
+- **Turn-like lines are never credited to the previous speaker** (updates D-10). A line that starts like a turn but is not one (`09:03 Name:`, `(09:04) Name:`, `[09:06] Name -`) is quarantined with the name as its erasure hint.
+- **Lines after an uncredited turn follow it.** They carry that turn's name hint, so erasing the person removes them.
+- **A renamed answer text column is loud.** An answers file with no `answer_text` column but with unknown columns raises a `csv.missing_column` warning, and the run is `partial`.
+- **Junk above a CSV header is skipped.** Whitespace-only and delimiter-only lines above the header count as structure.
+**Limits.**
+- A turn-like line is quarantined, not resolved as a turn, so its words are not evidence.
+- A genuine continuation line that starts with a time and a short phrase ending in `:` is quarantined: loud, never misattributed.
+- A title line above a header still fails that file.
+
+## D-91 · Golden labels verified, judge agreement measured (updates D-83)
+**Context.** Oleg verified the synthetic golden labels in `evals/golden/messy/` (extraction, Broken Links, Ask, probes) and gave judge verdicts. For the verdicts he checked all six judged findings of a fresh messy run (judge v2 passed 6 of 6), with the quotes and both summaries side by side.
+**Decision.**
+- `judge.yaml` holds 5 verdicts, one per golden link (BL1…BL5), all `pass`. A verdict judges the highest-ranked finding that matches its link. The overtime finding shares BL2 with the hires finding, so it has no verdict of its own.
+- Two earlier verdicts were entered against placeholder ids without the candidate content. They were dropped, not mapped to links.
+- Two extraction labels moved from `strategy` to `target`. The recorded model output still says `strategy`, so offline strict-kind F1 is 0.94 (any-kind 1.0). The offline baseline was re-taken with `python -m evals.gate --offline --update-baseline`, because the ground truth changed, not the model. The baseline now also holds judge agreement 1.0 and κ 1.0.
+- One leadership turn in the operations review (routing on track, training soon) stays a negative for now. Oleg judged it a leadership statement, but it has no item label yet: open labelling question.
+**Limits.**
+- All 5 verdicts are passes, so the set holds no failure the judge should catch. κ = 1.0 here only means "no disagreement", not that the judge can tell pass from fail.
+- On BL3, Oleg noted the training finding's leadership summary states as done ("circulated and reviewed") what the quote only promises. He passed it, because it describes the promise.
+- Judge agreement and κ remain in the gate's OPTIONAL set: a run with no verified matches still skips them instead of failing. Making them required is follow-up work for the ai-evals owner.
+- The real-pack labels are local only (D-69) and still drafts.
