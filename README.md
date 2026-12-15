@@ -11,6 +11,35 @@ serves the app with a local sign-in.
 - UI design: [DESIGN.md](DESIGN.md) and `design/`
 - Where the build stands: [STATUS.md](STATUS.md), [TASKS.md](TASKS.md)
 
+## What works, what does not, and what we would not trust yet
+
+**Works** (verified end to end on the synthetic pack and the real pack, 2026-12-15):
+- **One command.** `./run.sh <pack>` ingests, derives the findings and serves the app with a local sign-in.
+- **Ingest.** Messy CSV exports load: other encodings, delimiters, renamed headers, broken rows. What breaks the contract is quarantined with a reason, and every derived item has lineage to its exact source span.
+- **Broken Links.** Ranked, with both sides quoted word for word. Every quote is re-verified when served and opens its source.
+- **Ask.** Every sentence cites exact spans; otherwise it says the evidence is not there, or declines.
+- **Roles.** CEO, coach and team member, enforced on the server.
+- **Erasure.** `python -m src.pipeline erase <person_id>` removes a person's raw data and everything derived from it, and a check verifies the result through lineage.
+- **Evals.** The offline eval gate runs in CI on every pull request, plus a live gate when the API key is available.
+- **Observability.** A trace id on every request, the cost and latency of every answer, and five paging rules (D-72, D-85, D-86).
+- **Measured cost to process one company and time to the first finding:** about $0.05 and 50 s on the synthetic pack, about $0.10 and 76 s on the real pack (BUILD_TELEMETRY.md).
+
+**Does not work yet:**
+- **Judge not checked against people.** The LLM judge has not been checked against human labels: the golden labels are drafts, and judge agreement is not measured yet (D-83).
+- **No outside user test.** Nobody outside the team has used the UI (DESIGN.md).
+- **Findings arrive together.** All findings are published at the end of the derive, so the time to the first finding equals the derive time.
+- **Messy-data gaps.** Some messy shapes are still rejected or lost; they are listed in D-83 and D-89.
+- **Team-member logins on a real pack** need a role file written by hand (see "Run it").
+- **No empty-side warning.** When one side of the evidence is empty, Broken Links is empty, with no message.
+- **Deployment.** Local only, one worker process.
+
+**What we would not trust yet:**
+- **The findings as truth.** They show where leadership's words and the team's answers disagree, not what really happened. Both sides can omit, mislead or not know.
+- **A finding whose quotes you have not opened.** The quotes are the evidence; the summary is model text.
+- **Owner accuracy and topic recall.** They sit close to their thresholds and vary between runs (EVALS.md).
+- **Erasure of mentions by others.** Erasure removes a person's own words and data. Other people's free-text mentions of them stay (policy question open).
+- **The run-cost alert.** Its baseline comes from one synthetic pack; re-measure it for a new kind of company.
+
 ## Requirements
 
 - [uv](https://docs.astral.sh/uv/) (it installs Python 3.12)

@@ -257,3 +257,14 @@ The first fix for the reload then emptied the map before loading. A request on a
 **Limits.**
 - A UTF-8 file in which more than half of the high bytes are damaged is read as cp1252, with a warning.
 - In a malformed row, a free-text cell that is exactly the erased id is blanked too.
+
+## D-89 · Known gaps from the PRD compliance re-review (updates D-83)
+**Context.** A second read-only PRD compliance review ran on `feat/integration` at b386e3f, with 43 synthetic stress variants and 170 erasure runs. The gaps in core items went to the pipeline worker (D-90). Core 6 (human judge labels) and Core 7 (an outside tester) still need a person; Oleg is labelling. The rest are recorded here, not fixed.
+**Known gaps.**
+- Meetings and documents are strict UTF-8 only. A cp1252 or UTF-16 meeting file is rejected whole, unlike the CSVs.
+- One damaged UTF-8 byte rejects the whole answers file, so the run fails. This is loud, and deliberate (D-87, D-88).
+- `question_id` case is not normalised: an answer to `q-1` for a question `Q-1` is rejected.
+- At ingest, a manager id written in another case is dropped as an unknown manager. Erasure already handles that case.
+- Meeting dates in words with an ordinal, or with a time, are rejected when the file name has no date.
+- A decimal-comma score (`9,0`) is rejected.
+- A run completed after a failed derive counts the failed attempt's cost but not its time.
