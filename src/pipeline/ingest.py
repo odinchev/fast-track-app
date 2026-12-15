@@ -45,6 +45,7 @@ from src.pipeline.textio import (
     csv_dialect,
     decode_spreadsheet,
     decode_strict,
+    is_junk_line,
     normalise_header,
     parse_csv,
     split_lines,
@@ -86,6 +87,11 @@ _LEADERSHIP_ROLE = re.compile(
 
 _TURN = re.compile(
     r"^\[(\d{1,2}:\d{2})(?::\d{2})?(?:\s*([AaPp])[Mm])?\]\s*([^:\[\]]+?)\s*:\s*(.*?)\s*$"
+)
+# A line that is not a turn but starts like one (`09:03 Name:`, `(09:04) Name:`, `[09:06] Name -`).
+_TURN_LIKE = re.compile(
+    r"^\s*[\[(]?\d{1,2}:\d{2}(?::\d{2})?(?:\s*[AaPp][Mm])?[\])]?\s*"
+    r"([^\W\d_][^:\[\]]{0,59}?)\s*(?::|\s[-\u2013\u2014](?:\s|$))"
 )
 _SPEAKER_ROLE = re.compile(r"\s*\([^()]*\)\s*$")
 _HEADER_KEY = re.compile(r"^\s*(MEETING|DATE|ATTENDEES)\s*:\s*(.*?)\s*$", re.IGNORECASE)
@@ -425,6 +431,7 @@ class _Loader:
         self.counts: dict[str, int] = defaultdict(int)  # quarantine rule -> rows
         self.n_spans = 0
         self.n_responses = 0
+        self.answer_text_missing = False  # answers file without answer_text but with other columns
         self.n_answer_rows = 0  # data rows seen in survey answer files, loaded or not
         self.n_meetings = 0
         self.n_docs = 0
@@ -628,7 +635,12 @@ class _Loader:
         records = parse_csv(decoded.text, delimiter, isolate=True)
         if has_sep:
             records[0] = replace(records[0], directive=True)
-        header = next((r for r in records if not r.is_blank), None)
+        header = next((r for r in records if not is_junk_line(r.raw) and not r.is_blank), None)
+        for idx, rec in enumerate(records):  # junk above the header is structure, not a row
+            if rec is header:
+                break
+            if is_junk_line(rec.raw) and not rec.is_blank:
+                records[idx] = replace(rec, directive=True)
         if header is not None and header.malformed:
             self.quarantine(
                 QuarantineRule.CSV_MALFORMED,
@@ -1063,6 +1075,23 @@ class _Loader:
         matches = by_key.get(cell.casefold(), [])
         return matches[0] if len(matches) == 1 else cell
 
+    def _warn_if_answer_text_renamed(
+        self, pf: PackFile, file_id: str, cols: dict[str, int]
+    ) -> None:
+        """No answer_text column but unknown ones: every answer text would vanish quietly."""
+        known = set(ANSWERS_REQUIRED) | set(ANSWERS_OPTIONAL)
+        unknown = sum(1 for name in cols if name not in known)
+        if "answer_text" in cols or not unknown:
+            return
+        self.answer_text_missing = True
+        self.quarantine(
+            QuarantineRule.CSV_MISSING_COLUMN,
+            Disposition.WARNED,
+            f"missing=answer_text unknown_columns={unknown}",
+            rel_path=pf.rel_path,
+            file_id=file_id,
+        )
+
     def load_answers(self, files: list[PackFile]) -> None:
         @dataclass(slots=True)
         class Row:
@@ -1092,6 +1121,7 @@ class _Loader:
                 continue
             file_id, records, cols, header = parsed
             width = len(header.fields)
+            self._warn_if_answer_text_renamed(pf, file_id, cols)
             for rec in records:
                 if rec.is_blank or rec is header:
                     structural.append((pf, file_id, rec, rec is header))
@@ -1380,6 +1410,7 @@ class _Loader:
         attendees: list[str] = []
         used_header: set[str] = set()
         last_speaker: str | None = None
+        last_hint: str | None = None  # name of a turn we could not credit: its lines follow it
         last_turn_seen = False
         seq = 0
         for idx, ln in enumerate(lines):
@@ -1469,9 +1500,9 @@ class _Loader:
                         record_id=record_id,
                         locator=locator,
                     )
-                    last_speaker = None
+                    last_speaker, last_hint = None, label.strip()
                     continue
-                last_speaker = speaker
+                last_speaker, last_hint = speaker, None
                 if not words:
                     record_id = rec("meeting_turn", status="quarantined", subject=speaker)
                     self.quarantine(
@@ -1502,6 +1533,20 @@ class _Loader:
                     "turn",
                 )
                 continue
+            if like := _TURN_LIKE.match(text):  # never credit a turn-like line to someone else
+                label = _SPEAKER_ROLE.sub("", like[1]).strip()
+                record_id = rec("meeting_other", status="quarantined", hint=label)
+                self.quarantine(
+                    QuarantineRule.MEETING_MALFORMED_LINE,
+                    Disposition.REJECTED,
+                    "turn_like=1",
+                    rel_path=pf.rel_path,
+                    file_id=file_id,
+                    record_id=record_id,
+                    locator=locator,
+                )
+                last_speaker, last_hint = None, label
+                continue
             # a non-turn line after a turn: continuation of the previous speaker (D-10)
             if last_turn_seen and last_speaker is not None:
                 record_id = rec("meeting_continuation", subject=last_speaker)
@@ -1531,7 +1576,7 @@ class _Loader:
                     "line",
                 )
                 continue
-            record_id = rec("meeting_other", status="quarantined")
+            record_id = rec("meeting_other", status="quarantined", hint=last_hint)
             self.quarantine(
                 QuarantineRule.MEETING_MALFORMED_LINE,
                 Disposition.REJECTED,
@@ -1781,7 +1826,9 @@ class _Loader:
         ).fetchone()[0]
         any_rejected_file = any(self.file_rejected.values())
         status = "failed" if failed else "succeeded"
-        if status == "succeeded" and (any_rejected_file or answers_all_lost):
+        if status == "succeeded" and (
+            any_rejected_file or answers_all_lost or self.answer_text_missing
+        ):
             status = "partial"
         self.conn.execute(
             "UPDATE ingest_runs SET status = ?, finished_at = ?, files_seen = ?,"

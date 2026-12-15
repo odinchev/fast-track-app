@@ -124,13 +124,9 @@ def _name_from_raw_rows(conn: sqlite3.Connection, person_id: str) -> str | None:
             continue
         delimiter, cols = header_columns(header["raw_text"])
         row = parse_csv(rec["raw_text"], delimiter, isolate=True)
-        if (
-            "name" in cols
-            and row
-            and not row[0].malformed
-            and cols.index("name") < len(row[0].fields)
-        ):
-            value = row[0].fields[cols.index("name")].value.strip()
+        if "name" in cols and row and cols.index("name") < len(row[0].fields):
+            # a malformed row's fields are a naive split: the opening quote may stick to a cell
+            value = row[0].fields[cols.index("name")].value.strip().strip('"').strip()
             if value:
                 return value
     return None

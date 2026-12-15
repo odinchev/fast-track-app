@@ -157,12 +157,17 @@ def sniff_delimiter(header_line: str) -> str:
     return next(d for d in _DELIMITERS if counts[d] == best) if best else ","
 
 
+def is_junk_line(line: str) -> bool:
+    """Whitespace and delimiters only: what spreadsheets leave above a header."""
+    return not line.strip(" \t,;")
+
+
 def csv_dialect(text: str) -> tuple[str, bool]:
     """(delimiter, has a leading `sep=X` line): the directive wins over sniffing."""
     lines = split_lines(text)
     named = sep_directive(lines[0].text) if lines else None
     body = lines[1:] if named else lines
-    header = next((ln.text for ln in body if ln.text.strip()), "")
+    header = next((ln.text for ln in body if not is_junk_line(ln.text)), "")
     return named or sniff_delimiter(header), named is not None
 
 
@@ -209,9 +214,14 @@ def _looks_like_swallowed_rows(raw: str, delimiter: str, width: int) -> bool:
 
 
 def _header_width(records: list[CsvRecord]) -> int:
-    """Field count of the first record that is neither blank nor an Excel `sep=X` line."""
+    """Field count of the first record that is neither blank, junk nor an Excel `sep=X` line."""
     first = next(
-        (r for r in records if r.raw and not (r.ordinal == 1 and sep_directive(r.raw))), None
+        (
+            r
+            for r in records
+            if not is_junk_line(r.raw) and not (r.ordinal == 1 and sep_directive(r.raw))
+        ),
+        None,
     )
     return len(first.fields) if first else 0
 
