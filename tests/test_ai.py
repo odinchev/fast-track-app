@@ -1318,6 +1318,43 @@ def test_incomplete_first_derive_is_completed_by_the_next_one(pipe: Pipeline) ->
     assert row["first_finding_ms"] is not None
 
 
+class _BrokenTransport:
+    def create(self, request: ModelRequest) -> Any:
+        raise ConnectionError("synthetic outage")
+
+
+def test_failing_rederive_does_not_unmeasure_a_measured_run(pipe: Pipeline) -> None:
+    """A later failed derive leaves the stored measurements alone, and so does the next success."""
+    conn = _fresh_copy(pipe)
+    first = tuple(conn.execute(_RUN_TOTALS).fetchone())
+    assert first[0] is not None
+    conn.execute("UPDATE ingest_runs SET started_at = '2020-01-01T00:00:00+00:00'")  # days idle
+    conn.execute("DELETE FROM llm_cache")
+    conn.commit()
+
+    derive(conn, _settings(), transport=_BrokenTransport())
+    assert conn.execute("SELECT derive_status FROM ingest_runs").fetchone()[0] != "succeeded"
+    assert tuple(conn.execute(_RUN_TOTALS).fetchone()) == first
+
+    derive(conn, _settings(), transport=ReplayTransport(_recording()))
+    assert tuple(conn.execute(_RUN_TOTALS).fetchone()) == first
+
+
+def test_incomplete_first_derive_completed_later_does_not_count_idle_time(pipe: Pipeline) -> None:
+    """Failed first derive, retried days later: measured as ingest duration + the retry's time."""
+    conn = _fresh_copy(pipe)
+    conn.execute(
+        "UPDATE ingest_runs SET derive_status = 'failed', first_finding_ms = NULL,"
+        " started_at = '2020-01-01T00:00:00+00:00', finished_at = '2020-01-01T00:00:05+00:00'"
+    )
+    conn.execute("DELETE FROM llm_cache")
+    conn.commit()
+    derive(conn, _settings(), transport=ReplayTransport(_recording()))
+    row = conn.execute(_RUN_TOTALS).fetchone()
+    assert 5000 <= row["first_finding_ms"] < 3_600_000
+    assert 5000 <= row["wall_ms"] < 3_600_000
+
+
 def test_erasing_a_silent_attendee_removes_the_meeting_extract_cache_row() -> None:
     """F4: participants' labels are in the extract prompt, so they are lineage inputs."""
     from src.contracts import ERASURE_CLOSURE_SQL
