@@ -1,0 +1,13 @@
+# Server-side e-mail -> role allowlist (D-31). Authorisation is decided here, never by the IdP:
+# an e-mail that is not listed gets 403 after a successful login and no session is created.
+# Roles: ceo | coach | team_member. Keys are compared lower-cased. The file is re-read when it
+# changes (a file that no longer parses or is deleted ends every session: fail closed).
+#
+# This DEFAULT file has NO team_member entries on purpose (D-36). A team member is bound to one
+# person id of one pack, and person ids come from that pack's people.csv: a committed id could
+# show a real employee's answers to a demo login. Team-member logins need an explicit FT_ROLE_MAP
+# that points at a file OUTSIDE the repository (real packs) or at config/roles.demo.yaml (only
+# for tests/packs/messy). Unlisted member e-mails get 403.
+roles:
+  ceo@example.com: ceo
+  coach@example.com: coach

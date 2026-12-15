@@ -1,0 +1,10 @@
+# Role map for the SYNTHETIC pack tests/packs/messy ONLY (run.sh selects it for that pack).
+# The person ids below exist in tests/packs/messy/people.csv and nowhere else: never use this
+# file with another pack, and never put real person ids in the repository. For a real pack write
+# a file outside the repo and point FT_ROLE_MAP at it. Every team_member names its OWN person_id;
+# no two may share one (checked at start-up).
+roles:
+  ceo@example.com: ceo
+  coach@example.com: coach
+  member1@example.com: {role: team_member, person_id: K-12}
+  member2@example.com: {role: team_member, person_id: K-14}
