@@ -107,7 +107,7 @@ Never rewrite or renumber a decision. To change one, add a new decision at the b
 
 ## D-72 · How the Observability item is built
 **Context.** Core passed the end-to-end check on both packs (draft PR #5), so the depth item from D-49 was built on `feat/integration`. Trace ids, `X-Trace-Id` and the Ask footer (trace, cost, latency) already existed.
-**Decision.** → *Updated by D-85 (the error rule covers every request).*
+**Decision.** → *Updated by D-85 (the error rule covers every request) and D-86 (run cost per loaded record).*
 - Contracts 0.3.0, additive only: `AskAnswer.price_known` (false when any call behind the answer had no price: the cost shown is a lower bound) and `RunMetricsOut.ask_answers / ask_p50_ms / ask_p95_ms` (nearest-rank, rate-limited requests excluded).
 - A new telemetry table `quote_rejections` (counts only) so the alert can see render-time verification failures. It is created with `CREATE TABLE IF NOT EXISTS`, so existing databases gain it without a schema version bump.
 - `src/ops/alerts.py` reads `ingest_runs`, `ask_requests` and `quote_rejections` only. Four rules in `ops/alerts.yaml`, 15-minute window. Run-cost baseline: $0.065, the derive-only cost of the synthetic pack (`ingest_runs.cost_usd`). A first draft used $0.13 from eval-gate runs, which include Ask calls; the end-to-end check showed the mismatch (it would only page at about 4× the real cost).
@@ -229,3 +229,8 @@ The first fix for the reload then emptied the map before loading. A request on a
 - the exact USD cost and latency of every answer, with a flag when a price is unknown;
 - a page on any render-time quote failure, an Ask p95 over 20 s, and a run cost over twice the baseline.
 **Status.** Observability is complete as specified. The run-cost baseline is still the synthetic pack's, so a larger pack can page on cost until its own baseline is measured (D-72).
+
+## D-86 · The run-cost alert compares cost per loaded record (updates D-72)
+**Context.** Oleg's review of PR #5 asked whether the run-cost rule should page on every check for any pack that costs more than twice the synthetic pack's derive. D-72 accepted that trade-off. It is not what the rule is for: a larger company costs more because it has more evidence, not because something broke.
+**Decision.** The rule compares the latest run's cost per loaded record (`ingest_runs.cost_usd / records_loaded`) with the baseline's (`ops.run_cost_usd / ops.run_records` in `evals/baseline.json`: $0.065 over 207 records of the synthetic pack). It pages above 2×. A runaway loop, retries or a price change still raise the cost per record; a bigger pack does not. A baseline without `run_records` falls back to the plain cost ratio.
+**Trade-off.** Records are a rough measure of size: a pack of few but very long documents costs more per record and could page. The real-pack run on 2026-12-15 measured 0.57× by this rule (1.61× by the old one).

@@ -22,7 +22,7 @@ from tests.test_security_rbac import (  # noqa: F401 - fixtures
 )
 
 RULES = yaml.safe_load((alerts.RULES_PATH).read_text(encoding="utf-8"))
-BASELINE: dict[str, Any] = {"ops": {"run_cost_usd": 0.10}}
+BASELINE: dict[str, Any] = {"ops": {"run_cost_usd": 0.10, "run_records": 100}}
 
 
 def _ask(conn: sqlite3.Connection, n: int, status: str, latency_ms: int, at: str) -> None:
@@ -45,11 +45,11 @@ def _requests(conn: sqlite3.Connection, n: int, status_code: int, at: str) -> No
     conn.commit()
 
 
-def _run(conn: sqlite3.Connection, cost: float) -> None:
+def _run(conn: sqlite3.Connection, cost: float, records: int = 100) -> None:
     conn.execute(
-        "INSERT INTO ingest_runs (run_id, pack_label, started_at, status, derive_status, cost_usd)"
-        " VALUES ('r1', 'synthetic', ?, 'succeeded', 'succeeded', ?)",
-        (utc_now_iso(), cost),
+        "INSERT INTO ingest_runs (run_id, pack_label, started_at, status, derive_status, cost_usd,"
+        " records_loaded) VALUES ('r1', 'synthetic', ?, 'succeeded', 'succeeded', ?, ?)",
+        (utc_now_iso(), cost, records),
     )
     conn.commit()
 
@@ -116,6 +116,16 @@ def test_error_rate_counts_only_server_errors_in_the_window(tele: sqlite3.Connec
     assert "error_rate" not in _paging(tele)  # 5 of 140 is under 5 %
     _requests(tele, 3, 500, now)
     assert "error_rate" in _paging(tele)  # 8 of 143 is over 5 %
+
+
+def test_run_cost_is_compared_per_loaded_record(tele: sqlite3.Connection) -> None:
+    _run(tele, 0.50, records=1_000)  # 5x the baseline's cost, 10x its size: cheaper per record
+    assert "run_cost" not in _paging(tele)
+    tele.execute("UPDATE ingest_runs SET records_loaded = 200")  # 2.5x per record: a runaway
+    tele.commit()
+    assert "run_cost" in _paging(tele)
+    plain = {"ops": {"run_cost_usd": 0.10}}  # a baseline without a size: plain cost ratio
+    assert alerts._run_cost_ratio(tele, "", plain) == pytest.approx(5.0)
 
 
 def test_old_events_fall_out_of_the_window(tele: sqlite3.Connection) -> None:
