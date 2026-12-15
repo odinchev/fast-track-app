@@ -57,7 +57,7 @@ AC ids refer to SPEC §14. Branches and owned paths: CLAUDE.md "Ownership" and `
 - [x] Round 4 (Oleg's review 2, 7 items): person per member e-mail, per-account passwords, Ask limit per user, cancel on timeout, role re-check + idle timeout, D-67 allowlist in `session_spans`, per-client login throttling (1cddfd9)
 - [x] Orchestrator: round-4 CCRs on main (contracts 0.4.0, schema 2); #6 schema-mismatch refusal; #7 engine cancel
 - [x] Orchestrator: DECISIONS.md D-73…D-79 + pointers (26c6a85)
-- [ ] Orchestrator: `feat/integration` merges `main` + round 4; README/.env.example/smoke; E2E both packs
+- [x] Orchestrator: `feat/integration` merges `main` + round 4; README/.env.example/smoke; E2E both packs (77dc52c)
 
 ## ui-worker → `feat/ui` (`frontend/**`)
 - [x] Vite + React + TS strict + Tailwind; exact pins; lockfile; scripts dev/typecheck/test/build

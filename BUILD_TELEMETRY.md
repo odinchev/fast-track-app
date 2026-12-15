@@ -87,3 +87,5 @@ answers or numbers from the real pack; counts and durations only.
 | 2026-12-14 | real pack (local only) | E2E run.sh derive + smoke (Ask x2) | 0.110 + 0.025 Ask | derive 86 s | 6 findings, 0 quotes rejected; erasure re-derive; DB deleted after |
 | 2026-12-14 | synthetic messy | E2E with Observability (fresh DB) | 0.064 | derive 54 s | alert check: 4 rules evaluated on live data, none paging |
 | 2026-12-14 | synthetic messy | CI live gate on feat/integration | 0.109 | n/a | **GATE PASSED**: extraction 0.90, owner 0.93, recall@5 1.0 |
+| 2026-12-15 | synthetic messy | E2E after round 4 (derive + smoke, Ask x2) | 0.059 + 0.033 Ask | derive 49 s | 6 findings; 0 failed; alert check clean |
+| 2026-12-15 | real pack (local only) | E2E after round 4 (derive + smoke + D-74/D-77 live checks, Ask x3) | 0.104 + 0.044 Ask + 1 extra Ask | derive 83 s | 7 findings; 0 failed; DB + role file deleted after |

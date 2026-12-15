@@ -13,7 +13,9 @@ class name only, because `str(exc)` can contain customer text.
 from __future__ import annotations
 
 import logging
+import threading
 import time
+from datetime import UTC, datetime, timedelta
 from urllib.parse import urlsplit
 
 import anyio
@@ -43,10 +45,20 @@ def origin_of(url: str) -> str:
     return f"{parts.scheme}://{parts.netloc}".lower()
 
 
+TRACE_RETENTION_DAYS = 30
+TRACE_PURGE_EVERY = 500  # inserts between retention sweeps (the first insert also sweeps)
+
+
 class TraceMiddleware:
+    """One `request_traces` row per request. Retention: rows older than 30 days are deleted on the
+    first insert after start-up and then every 500 inserts, so anonymous traffic (404s, scans)
+    cannot grow the table without bound."""
+
     def __init__(self, app: ASGIApp, *, db: Database) -> None:
         self.app = app
         self.db = db
+        self._inserts = 0
+        self._count_lock = threading.Lock()
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] != "http":
@@ -105,7 +117,16 @@ class TraceMiddleware:
             )
             conn = self.db.connect()
             try:
+                with self._count_lock:
+                    sweep = self._inserts % TRACE_PURGE_EVERY == 0
+                    self._inserts += 1
                 with conn:
+                    if sweep:
+                        cutoff = datetime.now(UTC) - timedelta(days=TRACE_RETENTION_DAYS)
+                        conn.execute(
+                            "DELETE FROM request_traces WHERE started_at < ?",
+                            (f"{cutoff:%Y-%m-%dT%H:%M:%S}.000Z",),
+                        )
                     conn.execute(
                         "INSERT INTO request_traces (request_id, started_at, method, route,"
                         " status_code, role, latency_ms) VALUES (?, ?, ?, ?, ?, ?, ?)",

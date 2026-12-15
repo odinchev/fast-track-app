@@ -17,6 +17,8 @@ No route accepts a person id: a team member's person comes from the session row 
 from __future__ import annotations
 
 import functools
+import hashlib
+import re
 import sqlite3
 import threading
 import time
@@ -32,7 +34,7 @@ from src.api import evidence
 from src.api.db import Database
 from src.api.deps import Authenticated, Conn, EvidencePrincipal, TeamMemberPrincipal
 from src.api.middleware import MAX_BODY_BYTES, emit
-from src.api.slots import SlotPool
+from src.api.slots import SlotPool, SlotTicket
 from src.contracts import (
     EVIDENCE_ROLES,
     AskAnswer,
@@ -186,6 +188,19 @@ def latest_run(_: EvidencePrincipal, conn: Conn) -> RunMetricsOut:
     )
 
 
+_FOLDER = re.compile(r"^[A-Za-z0-9_-]{1,32}$")
+_POSITION = re.compile(r"^[A-Za-z0-9_:.\- ]{1,40}$")
+
+
+def _opaque_locator(rel_path: str, locator: str | None) -> str:
+    """`<folder>/file-<8 hex of sha256(path)> <position>`: stable, but not a name."""
+    parts = rel_path.replace("\\", "/").split("/")
+    folder = parts[0] if len(parts) > 1 and _FOLDER.match(parts[0]) else "(root)"
+    number = hashlib.sha256(rel_path.encode("utf-8")).hexdigest()[:8]
+    position = f" {locator}" if locator and _POSITION.match(locator) else ""
+    return f"{folder}/file-{number}{position}"
+
+
 @router.get("/api/quarantine", response_model=list[QuarantineSummaryOut])
 def quarantine(_: EvidencePrincipal, conn: Conn) -> list[QuarantineSummaryOut]:
     groups = conn.execute(
@@ -199,13 +214,9 @@ def quarantine(_: EvidencePrincipal, conn: Conn) -> list[QuarantineSummaryOut]:
             " ORDER BY issue_id LIMIT 20",
             (g["rule"], g["disposition"]),
         ).fetchall()
-        # Locators are file name + position only; redact_phones guards against odd file names.
-        locators = [
-            redact_phones(f"{w['rel_path']} {w['locator']}" if w["locator"] else w["rel_path"])[
-                :160
-            ]
-            for w in where
-        ]
+        # Folder + opaque file number + position only: a file NAME can carry a person's name and
+        # would bypass the consent labelling, so it is never served.
+        locators = [_opaque_locator(w["rel_path"], w["locator"]) for w in where]
         out.append(
             QuarantineSummaryOut(
                 rule=g["rule"],
@@ -246,20 +257,22 @@ def _run_engine(
     body: AskRequest,
     principal: Principal,
     request_id: str,
-    slots: SlotPool,
+    ticket: SlotTicket,
     cancel: threading.Event,
 ) -> AskAnswer:
     """The engine gets its OWN connection, opened and closed in the worker thread. If the request
     times out and the thread is abandoned, it can still finish its llm_calls/cost writes without
     touching (or being cut off by the closing of) the request's connection."""
     try:
+        if not ticket.begin():  # the request was cancelled before this thread started
+            raise RuntimeError("cancelled before start")
         own = db.connect()
         try:
             return engine.answer(own, body, principal, request_id=request_id, cancel=cancel)
         finally:
             own.close()
     finally:
-        slots.release()  # only now: until the thread ends, its model calls may still be spending
+        ticket.release()  # only now: until the thread ends, its model calls may still be spending
 
 
 @router.post("/api/ask", response_model=AskAnswer)
@@ -295,7 +308,8 @@ async def ask(
 
     engine: AskEngine = request.app.state.engine_provider()
     slots: SlotPool = request.app.state.engine_slots
-    if not slots.try_acquire():  # every slot is held by a running (or abandoned) engine thread
+    ticket = slots.try_acquire()
+    if ticket is None:  # every slot is held by a running (or abandoned) engine thread
         return JSONResponse({"error": "busy"}, status_code=503, headers={"Retry-After": "5"})
     began = time.perf_counter()
     cancel = threading.Event()
@@ -309,14 +323,13 @@ async def ask(
                     body,
                     principal,
                     request_id,
-                    slots,
+                    ticket,
                     cancel,
                 ),
                 abandon_on_cancel=True,
                 limiter=request.app.state.engine_limiter,
             )
     except Exception as exc:  # noqa: BLE001 - the engine must not raise; fail closed if it does
-        cancel.set()  # an abandoned engine thread must make no further model call
         emit(
             TraceEvent(
                 event="error",
@@ -346,6 +359,12 @@ async def ask(
             cached=False,
             price_known=await run_in_threadpool(_price_known, conn, request_id),
         )
+    finally:
+        # Also on CancelledError (shutdown, client disconnect), which `except Exception` misses:
+        # an abandoned engine must stop spending. Harmless after a normal finish. And a slot whose
+        # thread never started (cancelled before anyio ran the job) must not leak.
+        cancel.set()
+        ticket.release_if_unstarted()
 
     answer, rejected = await run_in_threadpool(evidence.reverify_answer, conn, answer)
     recorded = await run_in_threadpool(_recorded_cost, conn, request_id)

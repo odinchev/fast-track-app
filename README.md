@@ -32,8 +32,8 @@ sh scripts/install_git_hooks.sh          # pre-commit and pre-push checks (contr
 
 1. `uv sync --locked`, and builds `frontend/dist` if it is missing.
 2. Ingests the pack. It skips when the database already holds this pack. `--rebuild` starts a
-   fresh database. A database made by an older schema version is refused until you pass
-   `--rebuild` once (a rebuild restores anyone erased from that database, so erase them again).
+   fresh database. A database from the previous schema version is upgraded in place (everyone
+   signs in again; erasures stay); a database from an unknown version is refused (D-80).
 3. Derives the findings. This step calls the Claude API: about $0.07 and one minute on the
    synthetic pack.
 4. Starts the local OIDC provider on `:5556` and the app on http://localhost:8000.
@@ -50,11 +50,14 @@ Sign in with one of four demo accounts:
 | `member1@example.com` | team_member | only their own survey answers |
 | `member2@example.com` | team_member | only their own survey answers |
 
-Roles come from `config/roles.yaml`. Each team member entry names that member's own person, and
-no two members share one (D-73). The committed file maps the two members to people of the
-synthetic pack. For a real pack, write a role file outside the repository (never commit real
-person ids) and point `FT_ROLE_MAP` at it; a member whose person is not in the pack gets no
-session. Editing the role file takes effect on the next request, without a restart.
+Roles come from a role file. Each team member entry names that member's own person, and no two
+members share one (D-73). The default `config/roles.yaml` maps no team members, so member logins
+are off. `config/roles.demo.yaml` maps the two demo members to people of the synthetic pack, and
+`run.sh` uses it only for `tests/packs/messy` (it refuses it for any other pack). For member
+logins on a real pack, write a role file outside the repository (never commit real person ids)
+and point `FT_ROLE_MAP` at it; a member whose person is not in the pack gets no session (D-80).
+Editing the role file takes effect on the next request, without a restart; a role file that
+fails to load signs everyone out until it is fixed.
 
 Every account has its own password (D-75). The provider generates them at boot and prints each
 once in the terminal. To choose one, set `FT_IDP_PASSWORD_CEO`, `FT_IDP_PASSWORD_COACH`,

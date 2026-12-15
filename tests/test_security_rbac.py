@@ -15,6 +15,7 @@ connection per request.
 from __future__ import annotations
 
 import base64
+import contextlib
 import hashlib
 import html
 import json
@@ -85,7 +86,8 @@ EMAILS = (
     "member2@example.com",
 )
 PASSWORDS = {e: f"test-only-pw-{i}-{e.split('@')[0]}" for i, e in enumerate(EMAILS)}  # one each
-ROLES_FILE = PROJECT_ROOT / "config" / "roles.yaml"  # the committed file (synthetic-pack ids)
+ROLES_FILE = PROJECT_ROOT / "config" / "roles.yaml"  # the committed DEFAULT: no team members
+DEMO_ROLES_FILE = PROJECT_ROOT / "config" / "roles.demo.yaml"  # tests/packs/messy only
 TEST_ROLES = (
     "roles:\n"
     "  ceo@example.com: ceo\n"
@@ -191,6 +193,7 @@ def make_stack(
     db_path = tmp_path / "fasttrack.db"
     target = sqlite3.connect(db_path)
     seeded_db.backup(target)
+    target.execute("PRAGMA journal_mode = WAL")  # as in production: the pipeline creates it in WAL
     target.close()
     clients: list[TestClient] = []
 
@@ -466,14 +469,31 @@ def test_run_metrics_and_quarantine_shapes(stack: Stack) -> None:
             (utc_now_iso(),),
         )
     conn.close()
+    digest = hashlib.sha256(b"people.csv").hexdigest()[:8]
     assert client.get("/api/quarantine").json() == [
         {
             "rule": "csv.field_count",
             "disposition": "rejected",
             "count": 1,
-            "locators": ["people.csv row:7"],
+            "locators": [f"(root)/file-{digest} row:7"],
         }
     ]
+
+
+def test_quarantine_never_serves_file_names(stack: Stack) -> None:
+    """A file named after a person must not reach leadership through the quarantine view."""
+    conn = stack.conn()
+    with conn:
+        conn.execute(
+            "INSERT INTO quarantine (run_id, rel_path, locator, rule, disposition, reason,"
+            " created_at) VALUES ('00000000000000000000000000000001',"
+            " 'surveys/Alex Example interview.txt', 'line:3', 'text.encoding', 'rejected', 'x', ?)",
+            (utc_now_iso(),),
+        )
+    conn.close()
+    body = stack.as_role(Role.CEO).get("/api/quarantine").text
+    assert "Alex" not in body and "interview" not in body
+    assert re.search(r"surveys/file-[0-9a-f]{8} line:3", body)
 
 
 # --------------------------------------------------------------------------- S2 unauthenticated
@@ -522,7 +542,7 @@ def test_s2_healthz_is_open(stack: Stack) -> None:
 
 
 def test_s2_role_file_maps_known_emails_and_rejects_unknown_ones() -> None:
-    mapping = load_role_map(ROLES_FILE)
+    mapping = load_role_map(DEMO_ROLES_FILE)
     assert (entry := role_for(mapping, "CEO@example.com ")) is not None and entry.role is Role.CEO
     assert (
         entry := role_for(mapping, "coach@example.com")
@@ -1214,13 +1234,31 @@ def test_s8_a_bad_role_file_stops_start_up(
         make_stack(role_map=roles)
 
 
-def test_s8_the_committed_role_file_is_valid_and_uses_only_synthetic_pack_ids() -> None:
+def test_the_default_role_file_has_no_team_member_entries() -> None:
+    """D-36: the default file must never map a login to a person of a (possibly real) pack."""
     mapping = load_role_map(ROLES_FILE)
+    assert {e.role for e in mapping.values()} == {Role.CEO, Role.COACH}
+    assert not any(e.person_id for e in mapping.values())
+    assert role_for(mapping, "member1@example.com") is None  # unlisted member: 403 at login
+    text = ROLES_FILE.read_text("utf-8")
+    assert "person_id: K-" not in text and "team_member," not in text
+
+
+def test_every_person_in_the_demo_role_file_exists_in_the_synthetic_pack() -> None:
+    mapping = load_role_map(DEMO_ROLES_FILE)
     people = (PROJECT_ROOT / "tests" / "packs" / "messy" / "people.csv").read_text("utf-8-sig")
     known = {line.split(",")[0] for line in people.splitlines()[1:]}
     persons = [e.person_id for e in mapping.values() if e.person_id]
     assert len(persons) >= 2 and set(persons) <= known
     assert {e.role for e in mapping.values()} == {Role.CEO, Role.COACH, Role.TEAM_MEMBER}
+    header = DEMO_ROLES_FILE.read_text("utf-8").splitlines()[0]
+    assert "tests/packs/messy" in header and "ONLY" in header
+
+
+def test_a_member_is_refused_with_the_default_role_file(make_stack: StackFactory) -> None:
+    stack = make_stack(role_map=ROLES_FILE)
+    assert browser_login(stack, "member1@example.com").status_code == 403
+    assert browser_login(stack, "ceo@example.com").status_code == 303
 
 
 def test_two_members_signed_in_at_once_each_see_only_their_own_answers(stack: Stack) -> None:
@@ -1441,9 +1479,36 @@ def test_role_file_changes_apply_without_a_restart(
     roles.write_text(
         "roles:\n  ceo@example.com: ceo\n  coach@example.com: ceo\n  x:\n", encoding="utf-8"
     )
-    os.utime(roles, (time.time() + 10, time.time() + 10))  # malformed: the last good map stays
-    assert browser_login(stack, "ceo@example.com").status_code == 303
+    os.utime(roles, (time.time() + 10, time.time() + 10))  # malformed: FAIL CLOSED, empty map
+    assert browser_login(stack, "ceo@example.com").status_code == 403
     assert browser_login(stack, "coach@example.com").status_code == 403
+    roles.write_text("roles:\n  ceo@example.com: ceo\n", encoding="utf-8")
+    os.utime(roles, (time.time() + 15, time.time() + 15))  # a later edit reloads normally
+    assert browser_login(stack, "ceo@example.com").status_code == 303
+
+
+def test_a_malformed_role_file_ends_live_sessions(make_stack: StackFactory, tmp_path: Path) -> None:
+    roles = _roles_file(tmp_path, "  ceo@example.com: ceo\n  coach@example.com: coach\n")
+    stack = make_stack(role_map=roles)
+    coach = stack.as_role(Role.COACH)
+    assert coach.get("/api/me").status_code == 200
+    roles.write_text("roles: [not, a, mapping\n", encoding="utf-8")
+    os.utime(roles, (time.time() + 5, time.time() + 5))
+    assert coach.get("/api/me").status_code == 401  # the user removed with the file loses access
+
+
+def test_a_deleted_role_file_closes_every_session_and_login(
+    make_stack: StackFactory, tmp_path: Path
+) -> None:
+    roles = _roles_file(tmp_path, "  ceo@example.com: ceo\n  coach@example.com: coach\n")
+    stack = make_stack(role_map=roles)
+    ceo = stack.as_role(Role.CEO)
+    assert ceo.get("/api/me").status_code == 200
+    roles.unlink()
+    assert ceo.get("/api/me").status_code == 401
+    assert browser_login(stack, "coach@example.com").status_code == 403
+    roles.write_text("roles:\n  coach@example.com: coach\n", encoding="utf-8")  # restored
+    assert browser_login(stack, "coach@example.com").status_code == 303
 
 
 def test_a_timed_out_ask_keeps_its_slot_until_the_thread_really_finishes(
@@ -2546,7 +2611,145 @@ def test_a_timed_out_ask_sets_the_cancel_event(make_stack: StackFactory) -> None
     release.set()
 
 
-def test_a_request_that_finishes_in_time_does_not_cancel(stack: Stack) -> None:
+def test_the_cancel_event_is_set_in_finally_even_after_a_normal_finish(stack: Stack) -> None:
     post_ask(stack.as_role(Role.CEO))
     (cancel,) = stack.engine.cancels
-    assert cancel is not None and not cancel.is_set()
+    assert cancel is not None and cancel.is_set()  # set in `finally`: harmless once finished
+
+
+# --------------------------------------------------------------------------- round 5
+
+
+def _scope(forwarded: str | None, peer: str = "127.0.0.1") -> dict[str, Any]:
+    headers = [(b"x-forwarded-for", forwarded.encode())] if forwarded is not None else []
+    return {"type": "http", "headers": headers, "client": (peer, 1234)}
+
+
+def test_forwarded_for_uses_the_last_entry_the_trusted_proxy_appended() -> None:
+    from src.api.clients import client_address
+
+    scope = _scope("6.6.6.6, 203.0.113.9")  # "spoofed, real"
+    assert client_address(scope, trust_forwarded=True) == "203.0.113.9"
+    assert client_address(_scope("203.0.113.9"), trust_forwarded=True) == "203.0.113.9"
+    assert client_address(scope, trust_forwarded=False) == "127.0.0.1"  # untrusted: peer only
+    assert client_address(_scope(None), trust_forwarded=True) == "127.0.0.1"
+
+
+def test_a_rotating_spoofed_forwarded_for_prefix_does_not_reset_the_limit(
+    make_stack: StackFactory,
+) -> None:
+    stack = make_stack()
+    stack.app.state.trust_forwarded_for = True
+    client = TestClient(stack.app, base_url=BASE, follow_redirects=False)
+    codes = [
+        client.get("/auth/login", headers={"X-Forwarded-For": f"10.9.8.{i}, 203.0.113.77"})
+        for i in range(32)
+    ]
+    assert [c.status_code for c in codes[:30]] == [302] * 30
+    assert [c.status_code for c in codes[30:]] == [429, 429]  # keyed on "203.0.113.77"
+
+
+def test_the_idp_has_a_global_failure_ceiling_as_a_backstop(stack: Stack) -> None:
+    params = _authz_params(_pkce()[1])
+    for i in range(300):  # a distributed guesser: every failure from a different address
+        guesser = _other_client(stack, f"198.18.{i // 250}.{i % 250 + 1}")
+        idp_login(guesser, params, email="ceo@example.com", password="guess")
+    late = _other_client(stack, "192.0.2.200")
+    assert idp_login(late, params, email="ceo@example.com").status_code == 429  # backstop is on
+
+
+def test_the_app_refuses_to_start_without_a_session_secret(
+    make_stack: StackFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    stack = make_stack()
+    unset = stack.settings.model_copy(update={"session_secret": SecretStr("")})
+    with pytest.raises(RuntimeError):
+        create_app(unset)
+
+
+def test_the_slot_ticket_is_idempotent_and_survives_a_cancel_before_start() -> None:
+    from src.api.slots import SlotPool
+
+    pool = SlotPool(2)
+    first, second = pool.try_acquire(), pool.try_acquire()
+    assert first is not None and second is not None and pool.try_acquire() is None
+    first.release_if_unstarted()  # the request was cancelled before the thread ran
+    assert pool.in_use == 1
+    assert first.begin() is False  # the late thread must not run the engine
+    first.release()
+    first.release()
+    first.release_if_unstarted()
+    assert pool.in_use == 1  # releasing twice is a no-op: the other slot is still held
+    assert second.begin() is True
+    second.release_if_unstarted()  # started: the route must NOT free it
+    assert pool.in_use == 1
+    second.release()
+    assert pool.in_use == 0
+
+
+def test_a_cancelled_ask_frees_its_slot_and_sets_the_cancel_event(
+    make_stack: StackFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import anyio
+
+    stack = make_stack()
+
+    async def cancelled(*args: Any, **kwargs: Any) -> Any:
+        raise anyio.get_cancelled_exc_class()()  # cancelled before the worker thread started
+
+    monkeypatch.setattr("src.api.routes.anyio.to_thread.run_sync", cancelled)
+    client = stack.as_role(Role.CEO)
+    with contextlib.suppress(BaseException):  # CancelledError is not an Exception
+        post_ask(client)
+    assert stack.app.state.engine_slots.in_use == 0  # no leak: four of these would mean 503 forever
+    assert stack.engine.calls == []
+
+
+def test_old_request_traces_are_deleted_by_the_retention_sweep(make_stack: StackFactory) -> None:
+    stack = make_stack()
+    conn = stack.conn()
+    with conn:
+        for rid, when in (
+            ("a" * 32, "2020-01-01T00:00:00.000Z"),
+            ("b" * 32, utc_now_iso()),
+        ):
+            conn.execute(
+                "INSERT INTO request_traces (request_id, started_at, method, route, status_code,"
+                " latency_ms) VALUES (?, ?, 'GET', '/x', 200, 1)",
+                (rid, when),
+            )
+    conn.close()
+    stack.client.get("/healthz")  # the first insert after start-up sweeps
+    conn = stack.conn()
+    ids = {r[0] for r in conn.execute("SELECT request_id FROM request_traces")}
+    conn.close()
+    assert "a" * 32 not in ids and "b" * 32 in ids
+
+
+def test_concurrent_first_requests_on_a_rollback_journal_file_do_not_race(
+    seeded_db: sqlite3.Connection, tmp_path: Path
+) -> None:
+    from src.api.db import Database
+
+    path = tmp_path / "plain.db"
+    target = sqlite3.connect(path)
+    seeded_db.backup(target)
+    target.close()  # still a rollback-journal file: the first connect switches it to WAL
+    db = Database(path)
+    errors: list[BaseException] = []
+
+    def first_connect() -> None:
+        try:
+            db.connect().close()
+        except BaseException as exc:  # noqa: BLE001
+            errors.append(exc)
+
+    threads = [threading.Thread(target=first_connect) for _ in range(8)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(20)
+    assert errors == []
+    probe = sqlite3.connect(path)
+    assert probe.execute("PRAGMA journal_mode").fetchone()[0] == "wal"
+    probe.close()
