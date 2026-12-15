@@ -24,6 +24,7 @@ import os
 import re
 import secrets
 import sqlite3
+import sys
 import threading
 import time
 from collections.abc import Callable, Iterator
@@ -2753,3 +2754,202 @@ def test_concurrent_first_requests_on_a_rollback_journal_file_do_not_race(
     probe = sqlite3.connect(path)
     assert probe.execute("PRAGMA journal_mode").fetchone()[0] == "wal"
     probe.close()
+
+
+# --------------------------------------------------------------------------- round 6
+
+
+def test_a_non_utf8_role_file_after_start_up_fails_closed_on_every_request(
+    make_stack: StackFactory, tmp_path: Path
+) -> None:
+    roles = _roles_file(tmp_path, "  ceo@example.com: ceo\n  coach@example.com: coach\n")
+    stack = make_stack(role_map=roles)
+    coach = stack.as_role(Role.COACH)
+    assert coach.get("/api/me").status_code == 200
+    # coach removed, and the file saved in an encoding the loader cannot read
+    roles.write_bytes("roles:\n  ceo@example.com: ceo\n".encode("utf-16"))
+    os.utime(roles, (time.time() + 5, time.time() + 5))
+    for _ in range(3):  # the first request after the change must not be a 500 or see the old map
+        assert coach.get("/api/me").status_code == 401
+        assert browser_login(stack, "coach@example.com").status_code == 403
+    roles.write_text("roles:\n  ceo@example.com: ceo\n", encoding="utf-8")
+    os.utime(roles, (time.time() + 10, time.time() + 10))
+    assert browser_login(stack, "ceo@example.com").status_code == 303  # a fixed file reloads
+
+
+def test_a_failed_role_reload_logs_only_the_error_class(
+    make_stack: StackFactory, tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.INFO)
+    roles = _roles_file(tmp_path, "  ceo@example.com: ceo\n")
+    stack = make_stack(role_map=roles)
+    roles.write_bytes("roles:\n  secret-person@example.com: ceo\n".encode("utf-16"))
+    os.utime(roles, (time.time() + 5, time.time() + 5))
+    stack.as_role(Role.CEO).get("/api/me")
+    out = caplog.text
+    assert "role_reload" in out and "RoleMapError" in out
+    assert "secret-person" not in out and str(roles) not in out
+
+
+def _demo_settings(
+    tmp_path: Path, seeded_db: sqlite3.Connection, role_map: Path, path_hash: str | None
+) -> Settings:
+    db_path = tmp_path / "guard.db"
+    target = sqlite3.connect(db_path)
+    seeded_db.backup(target)
+    if path_hash is not None:
+        target.execute(
+            "INSERT OR IGNORE INTO schema_meta (key, value) VALUES ('pack_path_hash', ?)",
+            (path_hash,),
+        )
+    target.commit()
+    target.close()
+    return Settings(
+        _env_file=None,
+        db_path=db_path,
+        role_map=role_map,
+        session_secret=SecretStr(SESSION_SECRET),
+    )
+
+
+def _pack_hash(pack: Path) -> str:
+    from src.pipeline.ingest import pack_fingerprint
+
+    return pack_fingerprint(pack)[1]
+
+
+MESSY_PACK = PROJECT_ROOT / "tests" / "packs" / "messy"
+
+
+def test_the_expected_synthetic_pack_hash_equals_the_pipelines(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from src.api.demo_guard import synthetic_pack_path_hash
+
+    assert synthetic_pack_path_hash() == _pack_hash(MESSY_PACK)  # the two rules cannot drift
+
+
+def test_the_demo_role_file_starts_only_on_the_synthetic_pack(
+    seeded_db: sqlite3.Connection, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("FT_OIDC_CLIENT_SECRET", CLIENT_SECRET)
+    ok = _demo_settings(tmp_path, seeded_db, DEMO_ROLES_FILE, _pack_hash(MESSY_PACK))
+    create_app(ok)  # ingested from tests/packs/messy: starts
+    # the relative spelling run.sh uses resolves to the same file
+    relative = _demo_settings(
+        tmp_path, seeded_db, Path("config") / "roles.demo.yaml", _pack_hash(MESSY_PACK)
+    )
+    create_app(relative)
+
+
+def test_the_demo_role_file_is_refused_for_another_pack_an_empty_db_or_a_missing_hash(
+    seeded_db: sqlite3.Connection, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from src.api.demo_guard import REFUSAL, DemoRoleFileError
+
+    monkeypatch.setenv("FT_OIDC_CLIENT_SECRET", CLIENT_SECRET)
+    other = tmp_path / "some_other_pack"
+    other.mkdir()
+    for hash_value in (_pack_hash(other), "0" * 64, None):  # other pack / junk / never ingested
+        settings = _demo_settings(tmp_path, seeded_db, DEMO_ROLES_FILE, hash_value)
+        (tmp_path / "guard.db").unlink()
+        settings = _demo_settings(tmp_path, seeded_db, DEMO_ROLES_FILE, hash_value)
+        with pytest.raises(DemoRoleFileError) as raised:
+            create_app(settings)
+        assert str(raised.value) == REFUSAL  # a fixed message, nothing from the database
+        (tmp_path / "guard.db").unlink()
+
+
+def test_the_demo_role_file_is_refused_on_a_brand_new_database(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from src.api.demo_guard import DemoRoleFileError
+
+    monkeypatch.setenv("FT_OIDC_CLIENT_SECRET", CLIENT_SECRET)
+    settings = Settings(
+        _env_file=None,
+        db_path=tmp_path / "empty.db",
+        role_map=DEMO_ROLES_FILE,
+        session_secret=SecretStr(SESSION_SECRET),
+    )
+    with pytest.raises(DemoRoleFileError):
+        create_app(settings)
+
+
+def test_a_copy_or_symlink_of_the_demo_role_file_is_still_the_demo_file(
+    seeded_db: sqlite3.Connection, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from src.api.demo_guard import DemoRoleFileError
+
+    monkeypatch.setenv("FT_OIDC_CLIENT_SECRET", CLIENT_SECRET)
+    other_hash = _pack_hash(tmp_path)
+    copy = tmp_path / "roles.demo.yaml"  # a copy elsewhere: caught by name
+    copy.write_text(DEMO_ROLES_FILE.read_text("utf-8"), encoding="utf-8")
+    renamed = tmp_path / "team.yaml"  # same person ids, another name: caught by its link target
+    try:
+        renamed.symlink_to(DEMO_ROLES_FILE)
+        candidates = [copy, renamed]
+    except OSError:  # no symlink right on this machine
+        candidates = [copy]
+    for role_map in candidates:
+        settings = _demo_settings(tmp_path, seeded_db, role_map, other_hash)
+        with pytest.raises(DemoRoleFileError):
+            create_app(settings)
+        (tmp_path / "guard.db").unlink()
+
+
+def test_the_default_role_file_starts_with_any_pack(
+    seeded_db: sqlite3.Connection, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("FT_OIDC_CLIENT_SECRET", CLIENT_SECRET)
+    settings = _demo_settings(tmp_path, seeded_db, ROLES_FILE, _pack_hash(tmp_path))
+    create_app(settings)
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="drive-letter case is a Windows matter")
+def test_the_drive_letter_case_of_the_pack_path_does_not_change_the_hash() -> None:
+    from src.api.demo_guard import synthetic_pack_path_hash
+
+    text = str(MESSY_PACK)
+    flipped = Path(text[0].swapcase() + text[1:])  # e.g. c:\... vs C:\...
+    assert _pack_hash(flipped) == synthetic_pack_path_hash()  # resolve() normalises it
+
+
+def test_a_reader_during_a_valid_role_reload_never_sees_an_empty_map(
+    make_stack: StackFactory, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Load first, publish after: an ordinary edit must not sign out a user mid-request."""
+    import src.api.roles as roles_module
+
+    roles = _roles_file(tmp_path, "  ceo@example.com: ceo\n  coach@example.com: coach\n")
+    stack = make_stack(role_map=roles)
+    coach = stack.as_role(Role.COACH)
+    assert coach.get("/api/me").status_code == 200
+    original = roles_module.load_role_map
+    loading, proceed = threading.Event(), threading.Event()
+
+    def slow(path: Path) -> Any:
+        loading.set()
+        proceed.wait(10)
+        return original(path)
+
+    monkeypatch.setattr(roles_module, "load_role_map", slow)
+    roles.write_text(
+        "roles:\n  ceo@example.com: ceo\n  coach@example.com: coach\n  new@example.com: coach\n",
+        encoding="utf-8",
+    )
+    os.utime(roles, (time.time() + 5, time.time() + 5))
+    directory = stack.app.state.roles
+    results: list[Any] = []
+    reloader = threading.Thread(target=lambda: results.append(directory.lookup("ceo@example.com")))
+    reloader.start()
+    assert loading.wait(10)  # the reload is in progress and slow
+    reader = threading.Thread(target=lambda: results.append(directory.lookup("coach@example.com")))
+    reader.start()
+    time.sleep(0.3)
+    proceed.set()
+    reloader.join(10)
+    reader.join(10)
+    assert len(results) == 2 and all(r is not None for r in results)  # never None, never empty
+    assert coach.get("/api/me").status_code == 200  # and the session was not deleted
+    assert _live_sessions(stack) == 1

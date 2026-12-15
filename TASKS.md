@@ -90,4 +90,6 @@ AC ids refer to SPEC §14. Branches and owned paths: CLAUDE.md "Ownership" and `
    - `main` history contains two real record ids in an early version of `tests/test_contracts.py` (replaced in 42f4d5f).
 5. [ ] Policy question on erasure (C5): third-party free-text mentions stay, so on the real pack an erased person's full name remains in two company-document lines that name them. Confirm that company documents count as "other people's text", or ask for them to be redacted.
 6. [ ] Review draft PR #5 (`feat/integration`): the full app end to end, Observability, README and EVALS. Merge it after PR #3 is approved.
+8. [ ] Delete the real-pack DB the guard hook would not let the agent delete: `e2e_r5_real.db`, `-wal`, `-shm` in the session scratchpad (path in STATUS.md / chat).
+9. [ ] Decide the branch model for PR-driven contract changes: `main` (current) or `feat/integration` until PR #3 is approved.
 7. [ ] Machine housekeeping: git 2.28 is too old for pre-commit's pre-push stage (a native hook is used instead); upgrade it. C: has about 4 GB free; the uv and npm caches were moved to F:.

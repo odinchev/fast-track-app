@@ -26,6 +26,7 @@ from starlette.middleware.sessions import SessionMiddleware
 from src.api import auth, routes
 from src.api.ask import load_engine
 from src.api.db import Database
+from src.api.demo_guard import enforce_demo_role_file, is_demo_role_file
 from src.api.middleware import (
     ErrorBoundaryMiddleware,
     RequestGuardMiddleware,
@@ -96,6 +97,16 @@ def _register_spa(app: FastAPI, dist: Path) -> None:
         return FileResponse(index, headers={"Cache-Control": "no-cache"})
 
 
+def _guard_demo_roles(cfg: Settings, db: Database) -> None:
+    if not is_demo_role_file(cfg.role_map):
+        return
+    conn = db.connect()
+    try:
+        enforce_demo_role_file(cfg.role_map, conn)
+    finally:
+        conn.close()
+
+
 def create_app(
     settings: Settings | None = None,
     *,
@@ -130,6 +141,7 @@ def create_app(
     app.state.settings = cfg
     app.state.db = db
     app.state.roles = RoleDirectory(cfg.role_map)  # refuses to start on a bad file
+    _guard_demo_roles(cfg, db)
     app.state.oauth = auth.build_oauth(cfg, oidc_transport)
     app.state.trust_forwarded_for = cfg.trust_forwarded_for
     app.state.auth_limiter = RateLimiter(AUTH_LIMIT_PER_MINUTE)
