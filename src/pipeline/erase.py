@@ -25,7 +25,7 @@ from src.contracts import (
     utc_now_iso,
 )
 from src.pipeline.ingest import norm_name
-from src.pipeline.textio import header_columns, parse_csv
+from src.pipeline.textio import CsvRecord, header_columns, parse_csv
 
 REDERIVE_TIMEOUT_S = 900
 ERASED_ATTENDEE = "[erased attendee]"
@@ -196,18 +196,37 @@ def _scrub_managers(conn: sqlite3.Connection, person_id: str) -> set[str]:
         ).fetchall()
         for row in rows:
             parsed = parse_csv(row["raw_text"], delimiter, isolate=True)
-            if len(parsed) != 1 or parsed[0].malformed or idx >= len(parsed[0].fields):
+            if len(parsed) != 1:
                 continue
-            cell = parsed[0].fields[idx]
-            if cell.value.strip().casefold() != person_id.casefold():
+            scrubbed = _scrub_manager_cell(row["raw_text"], parsed[0], idx, delimiter, person_id)
+            if scrubbed is None:
                 continue
-            raw = row["raw_text"]
             conn.execute(
                 "UPDATE raw_records SET raw_text = ? WHERE record_id = ?",
-                (raw[: cell.start] + raw[cell.end :], row["record_id"]),
+                (scrubbed, row["record_id"]),
             )
             changed.add(f["file_id"])
     return changed
+
+
+def _scrub_manager_cell(
+    raw: str, rec: CsvRecord, idx: int, delimiter: str, person_id: str
+) -> str | None:
+    """`raw` without the cell that names the erased person, or None when no cell does.
+
+    A malformed row has no reliable cell offsets, so there every delimiter-separated cell that
+    equals the id is blanked: the id must not survive, wherever the quote left it.
+    """
+    wanted = person_id.casefold()
+    if rec.malformed:
+        cells = raw.split(delimiter)
+        if not any(c.strip().strip('"').casefold() == wanted for c in cells):
+            return None
+        return delimiter.join("" if c.strip().strip('"').casefold() == wanted else c for c in cells)
+    if idx >= len(rec.fields) or rec.fields[idx].value.strip().casefold() != wanted:
+        return None
+    cell = rec.fields[idx]
+    return raw[: cell.start] + raw[cell.end :]
 
 
 def _bytes_of(db_path: Path) -> bytes:

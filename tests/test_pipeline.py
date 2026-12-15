@@ -2648,3 +2648,25 @@ def test_int_unclosed_quote_in_last_column_does_not_swallow_the_next_row(tmp_pat
     code, conn = _ingest_and_erase_code(pack, tmp_path, "P-2")
     assert code == 0
     assert "Walrus" not in " ".join(r[0] for r in conn.execute("SELECT raw_text FROM raw_records"))
+
+
+# ------------------------------------------------------------ PR #5 approval follow-ups
+
+
+def test_int_erasure_blanks_the_id_in_another_persons_malformed_row(tmp_path: Path) -> None:
+    people = str(good_files()["people.csv"]) + 'P-6,"Quincy Marsh,Courier,Ops,p-2,no\n'
+    pack = write_pack(tmp_path / "pack", {**good_files(), "people.csv": people})
+    code, conn = _ingest_and_erase_code(pack, tmp_path, "P-2")
+    assert code == 0
+    raws = [r[0] for r in conn.execute("SELECT raw_text FROM raw_records")]
+    assert not any("p-2" in raw.casefold() for raw in raws)
+    assert 'P-6,"Quincy Marsh,Courier,Ops,,no' in raws
+
+
+def test_int_cp1252_german_text_with_a_curly_quote_after_sharp_s_loads(tmp_path: Path) -> None:
+    people = str(good_files()["people.csv"]).replace("Cleo Ward", "Zoë Wäß” Müller")
+    conn, _ = small(tmp_path, **{"people.csv": people.encode("cp1252")})
+    assert [r["disposition"] for r in rule_rows(conn, QuarantineRule.FILE_ENCODING)] == ["warned"]
+    assert conn.execute("SELECT full_name FROM people WHERE person_id = 'P-3'").fetchone()[0] == (
+        "Zoë Wäß” Müller"
+    )
