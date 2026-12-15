@@ -46,6 +46,14 @@ class Step:
     tail: str
 
 
+def base_ref(root: Path) -> str:
+    """fix/int-* branches start from feat/integration; other worker branches from main."""
+    branch = subprocess.run(
+        ["git", "branch", "--show-current"], cwd=root, capture_output=True, text=True, check=False
+    ).stdout.strip()
+    return "origin/feat/integration" if branch.startswith("fix/int-") else "main"
+
+
 def run(name: str, cmd: list[str], cwd: Path) -> Step:
     # Windows: npm/uv are .cmd/.exe shims that CreateProcess cannot find without the suffix.
     resolved = shutil.which(cmd[0])
@@ -111,7 +119,8 @@ def main() -> int:
         return 0
 
     scripts = project_dir() / "scripts"
-    changed = sorted(p for p in changed_paths(root, "main") if (root / p).is_file())
+    base = base_ref(root)
+    changed = sorted(p for p in changed_paths(root, base) if (root / p).is_file())
     steps = [
         run(
             "ownership",
@@ -122,6 +131,8 @@ def main() -> int:
                 agent,
                 "--root",
                 str(root),
+                "--base",
+                base,
             ],
             root,
         ),
