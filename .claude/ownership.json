@@ -80,6 +80,10 @@
     "feat/pipeline": "pipeline-worker",
     "feat/ai-evals": "ai-evals-worker",
     "feat/auth-api": "auth-api-worker",
-    "feat/ui": "ui-worker"
+    "feat/ui": "ui-worker",
+    "fix/int-pipeline": "pipeline-worker",
+    "fix/int-ai": "ai-evals-worker",
+    "fix/int-api": "auth-api-worker",
+    "fix/int-ui": "ui-worker"
   }
 }
